@@ -8,7 +8,9 @@ A tiny, zero-dependency Node.js smart proxy for the **NTNU IDUN LLM API** (`http
 
 ## Set up with your AI agent
 
-Paste this into Claude Code, Codex, OpenCode, Cursor, or Antigravity:
+> **Note:** This requires a **local AI coding agent with terminal access** (such as Claude Code, Codex CLI, OpenCode, Cursor, Windsurf, Cline/Roo Code, or Antigravity). A standard web chat (e.g. ChatGPT.com / Claude.ai in the browser) cannot run commands on your computer — use **Quick manual setup** below instead.
+
+Paste this into your local AI coding agent:
 
 > Clone this repository and follow `AGENTS.md` to set up `ntnu-idun-proxy` on my machine.
 
