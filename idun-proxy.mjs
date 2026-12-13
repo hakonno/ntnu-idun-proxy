@@ -42,6 +42,9 @@ const log = (msg) => fs.appendFileSync(logFile, `${new Date().toISOString()} ${m
 
 function isOurProcess(pid) {
   try {
+    if (process.platform === "linux") {
+      return fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").includes("idun-proxy.mjs");
+    }
     if (process.platform === "win32") {
       const out = execFileSync(
         "powershell",
