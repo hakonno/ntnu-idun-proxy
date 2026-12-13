@@ -373,11 +373,15 @@ async function serve({ keepAliveProxy = false } = {}) {
   }
 
   async function ensureSshTunnel() {
-    if (sshProc && (await portOpen(SSH_PORT, "127.0.0.1", 500))) return true;
+    // sshStarting first: while a start is in progress the port may already be open, but the new
+    // tunnel generation is not set up yet.
     if (sshStarting) return sshStarting;
+    if (sshProc && (await portOpen(SSH_PORT, "127.0.0.1", 500))) return true;
     if (Date.now() < sshBlockedUntil) return false;
     sshStarting = (async () => {
       stopSsh("restarting");
+      // A just-stopped ssh (ours or an orphan) needs a moment to release the port.
+      for (let i = 0; i < 20 && (await portOpen(SSH_PORT, "127.0.0.1", 300)); i++) await new Promise((r) => setTimeout(r, 100));
       if (await portOpen(SSH_PORT, "127.0.0.1", 500)) {
         // Spawning ssh now would log in to NTNU only to fail binding the port.
         recordSshFailure(`local port ${SSH_PORT} is already in use by another process (an old ssh tunnel?). Run 'idun off', or set IDUN_LOCAL_PORT to another port`);
@@ -407,10 +411,11 @@ async function serve({ keepAliveProxy = false } = {}) {
         try { fs.writeFileSync(sshPidFile, String(proc.pid), { mode: 0o600 }); } catch {}
       }
       let aborted = false;
-      let lastStderr = "";
+      let stderrTail = "";
+      let spawnError = "";
       proc.on("error", (e) => {
         aborted = true;
-        lastStderr = `cannot run ssh: ${e.message}`;
+        spawnError = `cannot run ssh: ${e.message}`;
         log(`ssh spawn error: ${e.message}`);
         if (sshProc === proc) sshProc = null;
       });
@@ -418,10 +423,13 @@ async function serve({ keepAliveProxy = false } = {}) {
         const text = d.toString().trim();
         if (!text) return;
         log(`ssh: ${text}`);
-        lastStderr = text.split(/\r?\n/).pop();
+        stderrTail = `${stderrTail}\n${text}`.slice(-4096);
+      });
+      // "close" (not "exit"): it fires only after all stderr output has been read.
+      proc.on("close", () => {
+        aborted = true;
       });
       proc.on("exit", (code) => {
-        aborted = true;
         log(`ssh exited (${code})`);
         if (sshProc === proc) sshProc = null;
         try {
@@ -431,7 +439,11 @@ async function serve({ keepAliveProxy = false } = {}) {
       const ok = await waitForPort(SSH_PORT, 20000, () => aborted);
       if (!ok) {
         stopSsh("failed to open port");
-        recordSshFailure(lastStderr || "ssh did not open the tunnel within 20s");
+        // Prefer the line that explains a permanent failure: OpenSSH often prints it before a
+        // generic "Disconnected from ..." line.
+        const lines = stderrTail.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+        const reason = spawnError || lines.find((l) => PERMANENT_SSH_ERROR.test(l)) || lines.at(-1);
+        recordSshFailure(reason || "ssh did not open the tunnel within 20s");
         return false;
       }
       tunnelGen++;
@@ -466,6 +478,38 @@ async function serve({ keepAliveProxy = false } = {}) {
   }, 60_000).unref();
 
   const directAgent = new https.Agent({ keepAlive: true });
+
+  let tunnelCheck = null;
+  function checkTunnel(timeoutMs = 5000) {
+    tunnelCheck ??= new Promise((resolve) => {
+      const req = https.get(
+        { host: "127.0.0.1", port: SSH_PORT, servername: REMOTE_HOST, path: "/v1/models", headers: { host: REMOTE_HOST }, agent: false, timeout: timeoutMs },
+        (res) => {
+          res.resume();
+          resolve(true);
+        },
+      );
+      req.on("timeout", () => req.destroy(new Error("timeout")));
+      req.on("error", () => resolve(false));
+    }).finally(() => {
+      tunnelCheck = null;
+    });
+    return tunnelCheck;
+  }
+
+  function breakTunnel(gen, why) {
+    if (gen !== tunnelGen || tunnelBrokenGen === gen) return;
+    tunnelBrokenGen = gen;
+    // After sleep/wake or a network switch the local tunnel port still accepts connections while
+    // the ssh transport is dead (up to ~90 s until ServerAlive notices). Restart it right away.
+    stopSsh(`tunnel broken: ${why}`);
+    const old = tunnelAgent;
+    tunnelAgent = newTunnelAgent();
+    old.destroy();
+    // A tunnel that never worked counts as a failed attempt, so a broken path cannot
+    // turn into one NTNU login per request.
+    if (!tunnelVerified) recordSshFailure(`tunnel opened but connecting to ${REMOTE_HOST} through it failed (${why})`);
+  }
 
   let loggedToolsRewrite = false;
   const server = http.createServer(async (req, res) => {
@@ -565,15 +609,16 @@ async function serve({ keepAliveProxy = false } = {}) {
       if (clientGone) return;
       log(`upstream error (${route}): ${e.message}`);
       directCache.checkedAt = 0;
-      // After sleep/wake or a network switch the local tunnel port still accepts connections while
-      // the ssh transport is dead (up to ~90 s until ServerAlive notices). Restart it right away.
-      if (route === "ssh-tunnel" && gen === tunnelGen && tunnelBrokenGen !== gen) {
-        tunnelBrokenGen = gen;
-        stopSsh(`tunnel broken: ${e.code || e.message}`);
-        tunnelAgent = newTunnelAgent();
-        // A tunnel that never worked counts as a failed attempt, so a broken path cannot
-        // turn into one NTNU login per request.
-        if (!tunnelVerified) recordSshFailure(`tunnel opened but connecting to ${REMOTE_HOST} through it failed (${e.code || e.message})`);
+      if (route === "ssh-tunnel") {
+        const why = e.code || e.message;
+        // A tunnel that has worked is only restarted if a fresh connection through it fails too:
+        // a single reset (e.g. a reused keep-alive socket closed by the server) must not cut the
+        // streams of other clients.
+        if (tunnelVerified && gen === tunnelGen) {
+          checkTunnel().then((alive) => {
+            if (!alive) breakTunnel(gen, `${why}; check through the tunnel failed too`);
+          });
+        } else breakTunnel(gen, why);
       }
       sendProxyError(res, 502, `upstream error (${route}): ${e.message}. Log: ${logFile}`);
     });

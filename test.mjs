@@ -102,12 +102,19 @@ const fs = require("fs"), net = require("net");
 fs.appendFileSync(process.env.FAKE_SSH_LOG, process.pid + "\\n");
 const mode = fs.readFileSync(process.env.FAKE_SSH_MODE_FILE, "utf8").trim();
 if (mode === "denied") { process.stderr.write("user@login.stud.ntnu.no: Permission denied (publickey).\\n"); process.exit(255); }
+if (mode === "toomany") { process.stderr.write("Received disconnect from 129.241.0.1 port 22:2: Too many authentication failures\\nDisconnected from authenticating user u 129.241.0.1 port 22\\n"); process.exit(255); }
 if (mode === "timeout") { process.stderr.write("ssh: connect to host login.stud.ntnu.no port 22: Operation timed out\\n"); process.exit(255); }
 const port = Number(process.argv[process.argv.indexOf("-L") + 1].split(":")[1]);
 const held = [];
 const srv = mode === "echo"
   ? require("https").createServer({ key: fs.readFileSync(process.env.FAKE_TLS_KEY), cert: fs.readFileSync(process.env.FAKE_TLS_CERT) }, (req, res) => {
       if (process.env.FAKE_UPSTREAM_LOG) fs.appendFileSync(process.env.FAKE_UPSTREAM_LOG, req.method + " " + req.url + "\\n");
+      if (req.url === "/v1/reset") return req.socket.destroy();
+      if (req.url === "/v1/slow") {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write("data: chunk1\\n\\n");
+        return setTimeout(() => res.end("data: chunk2\\n\\n"), 800);
+      }
       if (req.url === "/v1/drop") {
         res.writeHead(200, { "content-type": "text/event-stream" });
         res.write("data: first\\n\\n");
@@ -174,7 +181,7 @@ function get(port, { abortAfterMs } = {}) {
       res.on("data", (c) => (body += c));
       res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body }));
     });
-    if (abortAfterMs) setTimeout(() => { req.destroy(); resolve({ aborted: true }); }, abortAfterMs);
+    if (abortAfterMs) setTimeout(() => { req.destroy(); resolve({ aborted: true }); }, abortAfterMs).unref();
     req.on("error", (e) => resolve({ error: e.message }));
   });
 }
@@ -244,7 +251,9 @@ test("ssh left behind by a killed proxy is cleaned up by 'off'", posixOnly, asyn
   let child;
   try {
     child = await startServe(f);
-    await get(f.port, { abortAfterMs: 1500 }); // opens the tunnel; the fake never answers
+    get(f.port, { abortAfterMs: 15_000 }); // opens the tunnel; the fake never answers
+    for (let i = 0; i < 100 && f.spawns().length === 0; i++) await sleep(100);
+    await sleep(300);
     const [sshPid] = f.spawns();
     assert.ok(sshPid && alive(sshPid), "tunnel ssh is running");
     child.kill("SIGKILL");
@@ -372,6 +381,41 @@ test("aborted requests never reach IDUN, and a dropped stream ends the client re
     assert.ok(!drop.hung, "client was left hanging");
     assert.match(drop.body, /data: first/);
     assert.notEqual(drop.complete, true);
+  } finally {
+    cleanup(f, child);
+  }
+});
+
+test("OpenSSH's two-line auth failure is still treated as permanent", posixOnly, async () => {
+  const f = fakeSshEnv("toomany");
+  let child;
+  try {
+    child = await startServe(f);
+    const r = await get(f.port);
+    assert.equal(r.status, 503);
+    assert.ok(Number(r.headers["retry-after"]) > 60);
+    assert.match(JSON.parse(r.body).error.message, /Too many authentication failures/);
+  } finally {
+    cleanup(f, child);
+  }
+});
+
+test("one reset on a working tunnel does not cut other streams or restart ssh", echoOnly, async () => {
+  const f = echoEnv();
+  let child;
+  try {
+    child = await startServe(f);
+    assert.equal((await send(f.port, { method: "GET", urlPath: "/v1/models" })).status, 200); // tunnel verified
+    const stream = send(f.port, { method: "GET", urlPath: "/v1/slow" });
+    await sleep(200);
+    const reset = await send(f.port, { method: "GET", urlPath: "/v1/reset" });
+    assert.equal(reset.status, 502);
+    const done = await stream;
+    assert.equal(done.status, 200);
+    assert.match(done.body, /chunk1[\s\S]*chunk2/);
+    await sleep(500);
+    assert.equal(f.spawns().length, 1, "ssh was not restarted");
+    assert.equal((await send(f.port, { method: "GET", urlPath: "/v1/models" })).status, 200);
   } finally {
     cleanup(f, child);
   }
