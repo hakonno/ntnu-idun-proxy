@@ -217,6 +217,34 @@ function readPid() {
   }
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Only ESRCH proves a process is gone; any other error (e.g. EPERM) means it may still exist.
+function processGone(pid) {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (e) {
+    return e.code === "ESRCH";
+  }
+}
+
+async function waitForExit(pid, ms) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (processGone(pid)) return true;
+    await sleep(100);
+  }
+  return processGone(pid);
+}
+
+// Removes a pid-keyed state file only if it still belongs to `pid`: a new instance may own it.
+function removeIfOwnedBy(file, pid) {
+  try {
+    if (Number(fs.readFileSync(file, "utf8").trim()) === pid) fs.unlinkSync(file);
+  } catch {}
+}
+
 function portOpen(port, host = "127.0.0.1", timeoutMs = 1500) {
   return new Promise((resolve) => {
     const s = net.connect({ host, port });
@@ -677,7 +705,28 @@ async function on() {
   await status();
 }
 
-function off() {
+// Stops our proxy process and waits until it has really exited, so a following `on` cannot
+// see the old instance still holding the port and mistake it for a new one.
+// Returns { ok: true } or { ok: false, message }.
+async function stopProxy(pid) {
+  try {
+    if (process.platform === "win32") execFileSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" });
+    else process.kill(pid, "SIGTERM");
+  } catch {}
+  let gone = await waitForExit(pid, 10_000);
+  if (!gone && process.platform !== "win32") {
+    // Check identity again before SIGKILL: never hard-kill a process that is no longer ours.
+    if (!isOurProcess(pid)) return { ok: false, message: `pid ${pid} did not exit and no longer looks like the IDUN proxy; left it alone` };
+    try { process.kill(pid, "SIGKILL"); } catch {}
+    gone = await waitForExit(pid, 2_000);
+    if (gone) killOrphanSsh(); // SIGKILL skips the proxy's own cleanup of its ssh child
+  }
+  if (!gone) return { ok: false, message: `could not stop the IDUN proxy (pid ${pid})` };
+  removeIfOwnedBy(pidFile, pid);
+  return { ok: true };
+}
+
+async function off() {
   const pid = readPid();
   if (!pid) {
     console.log("IDUN proxy is not running.");
@@ -685,11 +734,12 @@ function off() {
     if (orphan) console.log(`Stopped a leftover SSH tunnel (pid ${orphan}).`);
     return;
   }
-  try {
-    if (process.platform === "win32") execFileSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" });
-    else process.kill(pid, "SIGTERM");
-  } catch {}
-  try { fs.unlinkSync(pidFile); } catch {}
+  const r = await stopProxy(pid);
+  if (!r.ok) {
+    console.log(`Failed: ${r.message}. See ${logFile}`);
+    process.exitCode = 1;
+    return;
+  }
   console.log("IDUN proxy stopped.");
 }
 

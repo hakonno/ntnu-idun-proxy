@@ -54,6 +54,12 @@ test("e2e lifecycle (on -> status -> off) in isolated HOME and port", () => {
     const offRes = run(["off"], env);
     assert.equal(offRes.status, 0);
     assert.match(offRes.stdout, /stopped/i);
+    // `off` returns only after the process has exited, so the port is already free
+    const stillOpen = spawnSync(process.execPath, [
+      "-e",
+      `const s=require("net").connect(${testPort},"127.0.0.1");s.on("connect",()=>{console.log("open");s.destroy()});s.on("error",()=>console.log("closed"))`,
+    ], { encoding: "utf8", timeout: 5000 });
+    assert.equal(stillOpen.stdout.trim(), "closed", "port still open right after off");
 
     // 4. Safety check: stale PID belonging to another process is NOT killed
     const pidFile = path.join(fakeHome, ".idun-tunnel", `pid-${testPort}`);
