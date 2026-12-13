@@ -53,6 +53,7 @@
         "mistralai/Mistral-Medium-3.5-128B": {
           "name": "Mistral Medium 3.5 (IDUN)",
           "tool_call": true,
+          "reasoning": true,
           "limit": {
             "context": 174762,
             "input": 174762,

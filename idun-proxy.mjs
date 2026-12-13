@@ -19,6 +19,7 @@ import https from "node:https";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { pipeline } from "node:stream";
 import { fileURLToPath } from "node:url";
 
 const VERSION = "0.2.0";
@@ -50,15 +51,18 @@ function log(msg) {
   try {
     if (fs.statSync(logFile).size > LOG_MAX_BYTES) fs.renameSync(logFile, `${logFile}.1`);
   } catch {}
-  fs.appendFileSync(logFile, `${new Date().toISOString()} ${msg}\n`, { mode: 0o600 });
+  try {
+    fs.appendFileSync(logFile, `${new Date().toISOString()} ${msg}\n`, { mode: 0o600 });
+  } catch {} // a full disk or a locked file must never take the proxy down
 }
 
 function apiKey() {
-  if (process.env.IDUN_API_KEY) return process.env.IDUN_API_KEY.trim();
+  const envKey = process.env.IDUN_API_KEY?.trim();
+  if (envKey) return envKey;
   const file = process.env.IDUN_API_KEY_FILE;
   if (!file) return "";
   try {
-    return fs.readFileSync(file.replace(/^~(?=$|[\\/])/, os.homedir()), "utf8").trim();
+    return fs.readFileSync(file.replace(/^~(?=$|[\\/])/, () => os.homedir()), "utf8").trim();
   } catch {
     return "";
   }
@@ -79,7 +83,7 @@ function endToEnd(headers) {
 // DNS rebinding (http://evil.example resolving to 127.0.0.1).
 function isLocalHost(hostHeader) {
   if (!hostHeader) return true; // HTTP/1.0 clients may omit Host
-  const name = hostHeader.replace(/:\d+$/, "").toLowerCase();
+  const name = hostHeader.replace(/:\d+$/, "").replace(/\.$/, "").toLowerCase();
   return name === "127.0.0.1" || name === "localhost" || name === "[::1]";
 }
 
@@ -470,6 +474,16 @@ async function serve({ keepAliveProxy = false } = {}) {
       return;
     }
     lastUse = Date.now();
+    // Track a client that disconnects while we still wait for the route (probe / tunnel start), so
+    // an aborted request is never sent to IDUN, where it would hold one of the key's parallel slots.
+    let clientGone = false;
+    let up = null;
+    res.on("close", () => {
+      if (!res.writableEnded) {
+        clientGone = true;
+        up?.destroy();
+      }
+    });
     // Read small JSON chat bodies first (the client is local, so this is fast) to fix `tools: []`.
     let body = null;
     if (wantsBodyRewrite(req)) {
@@ -488,6 +502,7 @@ async function serve({ keepAliveProxy = false } = {}) {
       }
     }
     const useDirect = await isDirectReachable();
+    if (clientGone) return;
     let targetHost = REMOTE_HOST;
     let targetPort = 443;
     let agent = directAgent;
@@ -497,6 +512,7 @@ async function serve({ keepAliveProxy = false } = {}) {
     if (!useDirect) {
       route = "ssh-tunnel";
       const ok = await ensureSshTunnel();
+      if (clientGone) return;
       if (!ok) {
         const retry = Math.max(1, Math.ceil((sshBlockedUntil - Date.now()) / 1000));
         const last = sshLastError ? ` Last error: ${sshLastError}.` : "";
@@ -520,7 +536,9 @@ async function serve({ keepAliveProxy = false } = {}) {
     const headers = { ...endToEnd(req.headers), host: REMOTE_HOST };
     if (body?.complete) headers["content-length"] = String(body.chunks.reduce((n, c) => n + c.length, 0));
     else if (req.headers["transfer-encoding"]) headers["transfer-encoding"] = "chunked";
-    const up = https.request(
+    // Node already answered "100 Continue" to the client; we send the body right away.
+    delete headers.expect;
+    up = https.request(
       {
         host: targetHost,
         port: targetPort,
@@ -538,10 +556,11 @@ async function serve({ keepAliveProxy = false } = {}) {
           sshLastError = "";
         }
         res.writeHead(upRes.statusCode, { ...endToEnd(upRes.headers), "x-idun-route": route });
-        upRes.pipe(res);
+        // pipeline (unlike pipe) also ends the client's response when IDUN or the tunnel drops
+        // mid-stream, instead of leaving the client waiting for more SSE data.
+        pipeline(upRes, res, () => {});
       },
     );
-    let clientGone = false;
     up.on("error", (e) => {
       if (clientGone) return;
       log(`upstream error (${route}): ${e.message}`);
@@ -557,12 +576,6 @@ async function serve({ keepAliveProxy = false } = {}) {
         if (!tunnelVerified) recordSshFailure(`tunnel opened but connecting to ${REMOTE_HOST} through it failed (${e.code || e.message})`);
       }
       sendProxyError(res, 502, `upstream error (${route}): ${e.message}. Log: ${logFile}`);
-    });
-    res.on("close", () => {
-      if (!res.writableEnded) {
-        clientGone = true;
-        up.destroy();
-      }
     });
     if (body) for (const c of body.chunks) up.write(c);
     if (body?.complete) up.end();

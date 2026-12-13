@@ -107,6 +107,12 @@ const port = Number(process.argv[process.argv.indexOf("-L") + 1].split(":")[1]);
 const held = [];
 const srv = mode === "echo"
   ? require("https").createServer({ key: fs.readFileSync(process.env.FAKE_TLS_KEY), cert: fs.readFileSync(process.env.FAKE_TLS_CERT) }, (req, res) => {
+      if (process.env.FAKE_UPSTREAM_LOG) fs.appendFileSync(process.env.FAKE_UPSTREAM_LOG, req.method + " " + req.url + "\\n");
+      if (req.url === "/v1/drop") {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write("data: first\\n\\n");
+        return setTimeout(() => req.socket.destroy(), 100);
+      }
       const chunks = [];
       req.on("data", (c) => chunks.push(c));
       req.on("end", () => {
@@ -116,7 +122,7 @@ const srv = mode === "echo"
     })
   : net.createServer((c) => { if (mode === "dead") c.destroy(); else held.push(c); });
 srv.on("error", () => process.exit(255));
-srv.listen(port, "127.0.0.1");
+setTimeout(() => srv.listen(port, "127.0.0.1"), Number(process.env.FAKE_SSH_DELAY_MS || 0));
 `;
 
 function fakeSshEnv(mode) {
@@ -267,15 +273,20 @@ function echoEnv() {
   return f;
 }
 
-function send(port, { method = "POST", urlPath = "/v1/chat/completions", headers = {}, body } = {}) {
+function send(port, { method = "POST", urlPath = "/v1/chat/completions", headers = {}, body, chunks, abortAfterMs, timeoutMs = 10_000 } = {}) {
   return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve({ hung: true }), timeoutMs);
     const req = http.request({ host: "127.0.0.1", port: Number(port), method, path: urlPath, headers }, (res) => {
       let data = "";
       res.on("data", (c) => (data += c));
-      res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: data }));
+      res.on("end", () => { clearTimeout(timer); resolve({ status: res.statusCode, headers: res.headers, body: data }); });
+      res.on("error", (e) => { clearTimeout(timer); resolve({ error: e.message, body: data }); });
+      res.on("close", () => { clearTimeout(timer); resolve({ closed: true, complete: res.complete, body: data }); });
     });
-    req.on("error", (e) => resolve({ error: e.message }));
-    req.end(body);
+    req.on("error", (e) => { clearTimeout(timer); resolve({ error: e.message }); });
+    if (abortAfterMs) setTimeout(() => { req.destroy(); clearTimeout(timer); resolve({ aborted: true }); }, abortAfterMs);
+    for (const c of chunks || []) req.write(c);
+    if (!abortAfterMs) req.end(body);
   });
 }
 
@@ -308,6 +319,17 @@ test("proxy fixes requests for IDUN: empty tools, hop-by-hop headers, foreign Ho
     echo = JSON.parse((await send(f.port, { headers: json, body: big })).body);
     assert.equal(echo.body.length, big.length);
 
+    // 3b. A chunked upload above the limit (no content-length) is replayed and streamed unchanged.
+    const piece = "y".repeat(1024 * 1024);
+    echo = JSON.parse((await send(f.port, { headers: json, chunks: [piece, piece, piece, piece, piece] })).body);
+    assert.equal(echo.body.length, 5 * piece.length);
+    assert.equal(echo.headers["transfer-encoding"], "chunked");
+
+    // 3c. Expect: 100-continue is answered by the proxy and not sent on.
+    echo = JSON.parse((await send(f.port, { headers: { ...json, expect: "100-continue" }, body: withTools })).body);
+    assert.equal(echo.headers.expect, undefined);
+    assert.equal(echo.body, withTools);
+
     // 4. Hop-by-hop headers are not forwarded in either direction.
     r = await send(f.port, { method: "GET", urlPath: "/v1/models", headers: { connection: "x-private", "x-private": "1", "proxy-authorization": "Basic abc" } });
     echo = JSON.parse(r.body);
@@ -328,4 +350,29 @@ test("proxy fixes requests for IDUN: empty tools, hop-by-hop headers, foreign Ho
 test("--version prints the version", () => {
   const r = spawnSync(process.execPath, [script, "--version"], { encoding: "utf8" });
   assert.match(r.stdout, /^idun-proxy \d+\.\d+\.\d+/);
+});
+
+test("aborted requests never reach IDUN, and a dropped stream ends the client response", echoOnly, async () => {
+  const f = echoEnv();
+  const upstreamLog = path.join(f.dir, "upstream.log");
+  fs.writeFileSync(upstreamLog, "");
+  Object.assign(f.env, { FAKE_UPSTREAM_LOG: upstreamLog, FAKE_SSH_DELAY_MS: "800" });
+  let child;
+  try {
+    child = await startServe(f);
+    // The client gives up while the tunnel is still starting.
+    const body = JSON.stringify({ model: "m", messages: [] });
+    const r = await send(f.port, { headers: { "content-type": "application/json" }, body, abortAfterMs: 300 });
+    assert.ok(r.aborted);
+    await sleep(1500); // tunnel is up by now
+    assert.equal(fs.readFileSync(upstreamLog, "utf8"), "", "aborted request was not forwarded");
+
+    // IDUN drops the connection mid-stream: the client must see the end, not hang.
+    const drop = await send(f.port, { method: "GET", urlPath: "/v1/drop", timeoutMs: 3000 });
+    assert.ok(!drop.hung, "client was left hanging");
+    assert.match(drop.body, /data: first/);
+    assert.notEqual(drop.complete, true);
+  } finally {
+    cleanup(f, child);
+  }
 });
