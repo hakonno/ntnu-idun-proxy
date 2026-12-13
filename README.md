@@ -93,11 +93,12 @@ Paste this into your local AI coding agent:
 ## Commands
 
 - `node idun-proxy.mjs on` — start the local smart proxy
-- `node idun-proxy.mjs status` — show active route (`direct` vs `ssh-tunnel`) and API status
+- `node idun-proxy.mjs status` — show active route (`direct` vs `ssh-tunnel`), API status, and whether the running proxy code matches the file on disk
 - `node idun-proxy.mjs models` — list all live IDUN models
 - `node idun-proxy.mjs usage` — open your Feide token-usage dashboard
 - `node idun-proxy.mjs stats` — open live IDUN cluster load stats
-- `node idun-proxy.mjs off` — stop the local proxy
+- `node idun-proxy.mjs off` — stop the local proxy (waits until it has exited)
+- `node idun-proxy.mjs restart` — restart a proxy started with `on`, so it runs the code now on disk
 - `node idun-proxy.mjs proxy` — always-on mode for LaunchAgent / systemd / Task Scheduler (closes SSH tunnel after 3h idle while keeping the proxy listening)
 - `node idun-proxy.mjs --version` — print the version
 
@@ -111,6 +112,21 @@ Paste this into your local AI coding agent:
 | `IDUN_API_KEY_FILE` | — | Key file read by `status` / `models` when `IDUN_API_KEY` is unset (the proxy itself only forwards your client's key) |
 
 The proxy removes an empty `"tools": []` from `/v1/chat/completions` requests, because IDUN's gateway rejects it with HTTP 400. It only serves requests addressed to `127.0.0.1` / `localhost`.
+
+## Updating
+
+Updating means updating this tool (`ntnu-idun-proxy`) from GitHub. It does not change anything at NTNU, IDUN or its models, and the tool never updates itself.
+
+1. Get the new code in your clone: `git -C <path-to-your-clone> pull --ff-only`
+2. Restart the proxy, because a running proxy keeps executing the old code:
+   - **Started with `idun on`:** `idun restart`
+   - **Always-on service:** restart it through that service:
+     - macOS LaunchAgent: `launchctl kickstart -k gui/$(id -u)/<your LaunchAgent label>`
+     - Linux systemd: `systemctl --user restart idun-proxy`
+     - Windows scheduled task: `schtasks /End /TN "<task name>"`, then `schtasks /Run /TN "<task name>"`
+3. Check with `idun status`. The line `Code: current` means the running proxy runs the same file you have on disk; `OUTDATED` means it still runs older (or other) code and needs a restart. `unknown` means it cannot be verified (for example, the proxy was started by a version older than 0.3.0); a restart fixes that too. This compares local files only; it does not contact GitHub.
+
+To hear about new versions, use **Watch → Custom → Releases** on the [GitHub repo](https://github.com/hakonno/ntnu-idun-proxy). The release notes say what changed.
 
 ## Links & Official NTNU HPC Resources
 

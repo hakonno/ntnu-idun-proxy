@@ -23,7 +23,7 @@ import path from "node:path";
 import { pipeline } from "node:stream";
 import { fileURLToPath } from "node:url";
 
-const VERSION = "0.2.0";
+const VERSION = "0.3.0";
 const SSH_HOST = process.env.IDUN_SSH_HOST || "ntnu";
 // IDUN_TEST_REMOTE_HOST is only for test.mjs (simulates being off campus); not a user setting.
 const REMOTE_HOST = process.env.IDUN_TEST_REMOTE_HOST || "llm.hpc.ntnu.no";
