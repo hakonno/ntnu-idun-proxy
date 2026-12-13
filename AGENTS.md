@@ -25,5 +25,5 @@ Instructions for AI coding agents helping a user set up `ntnu-idun-proxy`.
    - **macOS:** LaunchAgent (`~/Library/LaunchAgents/...plist`).
    - **Linux:** systemd user service (`~/.config/systemd/user/idun-proxy.service`).
    - **Windows:** Scheduled Task at logon (`schtasks` / Task Scheduler) running `node "<abs-path>\idun-proxy.mjs" proxy` hidden.
-6. **Configure client:** Ask which AI tool(s) the user uses (OpenCode, Cursor, Cline/Roo Code, Continue, Aider, Hermes, Python, etc.) and **merge** (never blindly overwrite) `baseURL: http://127.0.0.1:18443/v1` + their API key reference into their config (see `examples/opencode.json` for OpenCode).
+6. **Configure client:** Ask which local AI tool(s) the user uses (OpenCode, Cline, Kilo Code, Roo Code, VS Code Copilot Chat, Continue, Zed, Aider, Hermes, Python, etc. — note that cloud-routed editors like Cursor cannot reach `127.0.0.1`) and **merge** (never blindly overwrite) `baseURL: http://127.0.0.1:18443/v1` + their API key reference into their config (see `examples/opencode.json` for OpenCode).
 7. **Verify:** Run `idun on` (or `idun status` in a shell with `IDUN_API_KEY` loaded) and confirm `Route: direct` (on campus) or `Route: ssh-tunnel` (off campus) with `Proxy API: OK`.

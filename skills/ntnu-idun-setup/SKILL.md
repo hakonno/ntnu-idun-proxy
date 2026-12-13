@@ -1,6 +1,6 @@
 ---
 name: ntnu-idun-setup
-description: Set up the NTNU IDUN LLM API smart proxy (direct on eduroam/NTNU network, on-demand SSH tunnel off-campus) for OpenCode, Cursor, Cline, and any OpenAI-compatible tool on macOS, Linux, and Windows.
+description: Set up the NTNU IDUN LLM API smart proxy (direct on eduroam/NTNU network, on-demand SSH tunnel off-campus) for OpenCode, Cline, Kilo Code, and any local OpenAI-compatible tool on macOS, Linux, and Windows.
 ---
 
 # Skill: NTNU IDUN Smart Proxy Setup

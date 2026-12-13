@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -61,6 +62,31 @@ test("e2e lifecycle (on -> status -> off) in isolated HOME and port", () => {
     assert.match(staleOff.stdout, /not running/i);
   } finally {
     run(["off"], env);
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test("refuses to send IDUN_API_KEY to an unknown listener on the port", async () => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "idun-proxy-conflict-"));
+  let receivedAuth = null;
+  const rogue = http.createServer((req, res) => {
+    receivedAuth = req.headers.authorization || null;
+    res.writeHead(200);
+    res.end("ok");
+  });
+  await new Promise((r) => rogue.listen(0, "127.0.0.1", r));
+  const { port } = rogue.address();
+  try {
+    const res = run(["status"], {
+      HOME: fakeHome,
+      USERPROFILE: fakeHome,
+      IDUN_LOCAL_PORT: String(port),
+      IDUN_API_KEY: "sk-should-never-be-sent",
+    });
+    assert.match(res.stdout, /unknown process/i);
+    assert.equal(receivedAuth, null);
+  } finally {
+    rogue.close();
     fs.rmSync(fakeHome, { recursive: true, force: true });
   }
 });

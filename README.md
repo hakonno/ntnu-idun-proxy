@@ -18,21 +18,26 @@ Paste this into your local AI coding agent:
 
 ## Quick manual setup
 
-1. **Requirements:** Node.js >= 18, `ssh`, and an NTNU IDUN API key from [ai.hpc.ntnu.no/api-key](https://ai.hpc.ntnu.no/api-key) *(please read and follow [NTNU's official IDUN LLM API guidelines](https://www.hpc.ntnu.no/idun/documentation/ai-coding-assistant-and-large-language-models-llms-on-idun/) before requesting a key)*.
+1. **Prerequisites check:** Verify you have Node.js >= 18 (LTS recommended), Git, and OpenSSH Client (`node -v`, `git --version`, `ssh -V`).
+   - Need an API key? First read [NTNU's official IDUN LLM API guidelines](https://www.hpc.ntnu.no/idun/documentation/ai-coding-assistant-and-large-language-models-llms-on-idun/), then request one at [ai.hpc.ntnu.no/api-key](https://ai.hpc.ntnu.no/api-key) (arrives by NTNU email). *(On campus / NTNU VPN only? You can also point clients directly to `https://llm.hpc.ntnu.no/v1` without SSH.)*
 2. **Clone this repository:**
    ```bash
    git clone https://github.com/hakonno/ntnu-idun-proxy.git
    cd ntnu-idun-proxy
    ```
-3. **SSH key & alias** (for off-campus use):
+3. **SSH key & alias** (for off-campus use — skip if you already have `Host ntnu` working):
    ```bash
+   # macOS/Linux (do not overwrite if ~/.ssh/id_ed25519_ntnu already exists):
    ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_ntnu -C "ntnu-idun"
-   # macOS/Linux:
    ssh-copy-id -i ~/.ssh/id_ed25519_ntnu.pub <your-ntnu-username>@login.stud.ntnu.no
-   # Windows (PowerShell):
-   Get-Content $env:USERPROFILE\.ssh\id_ed25519_ntnu.pub | ssh <your-ntnu-username>@login.stud.ntnu.no "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
    ```
-   Add to `~/.ssh/config`:
+   ```powershell
+   # Windows (PowerShell):
+   New-Item -ItemType Directory -Force "$HOME\.ssh" | Out-Null
+   ssh-keygen -t ed25519 -f "$HOME\.ssh\id_ed25519_ntnu" -C "ntnu-idun"
+   Get-Content "$HOME\.ssh\id_ed25519_ntnu.pub" | ssh <your-ntnu-username>@login.stud.ntnu.no "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
+   ```
+   Add to `~/.ssh/config` (and verify with `ssh -o BatchMode=yes ntnu echo OK`):
    ```sshconfig
    Host ntnu
        Hostname login.stud.ntnu.no
@@ -45,27 +50,36 @@ Paste this into your local AI coding agent:
    ```
 4. **Set your API key** (never commit it):
    - **macOS/Linux:** `export IDUN_API_KEY="sk-..."`
-   - **Windows (PowerShell):** `[Environment]::SetEnvironmentVariable("IDUN_API_KEY", "sk-...", "User")`
-5. **Run:**
+   - **Windows (PowerShell):**
+     ```powershell
+     [Environment]::SetEnvironmentVariable("IDUN_API_KEY", "sk-...", "User")
+     $env:IDUN_API_KEY = "sk-..."
+     ```
+5. **Start & verify:**
    ```bash
    node idun-proxy.mjs on      # start local smart proxy
    node idun-proxy.mjs status  # check route (direct vs ssh-tunnel) & API
    node idun-proxy.mjs models  # list live available IDUN models
-   node idun-proxy.mjs usage   # open your Feide token-usage dashboard
-   node idun-proxy.mjs stats   # open live IDUN cluster load stats
-   node idun-proxy.mjs off     # stop local proxy
    ```
-5. **Connect your AI tool** — point any OpenAI-compatible client to:
+6. **Connect your AI tool** — point any local OpenAI-compatible client to:
    - **Base URL:** `http://127.0.0.1:18443/v1`
-   - **API Key:** `$IDUN_API_KEY`
-   - **Models:** Fetch live IDs via `curl -H "Authorization: Bearer $IDUN_API_KEY" http://127.0.0.1:18443/v1/models`
+   - **API Key:** `$IDUN_API_KEY` (paste your key in GUI fields, or use `{env:IDUN_API_KEY}` / `{file:...}` in OpenCode)
 
 | Tool | How to connect |
 | --- | --- |
 | **VS Code Copilot Chat / Cline / Kilo Code / Roo Code** | Add custom OpenAI-compatible endpoint → Base URL `http://127.0.0.1:18443/v1` |
-| **OpenCode / T3 Code** | See [`examples/opencode.json`](examples/opencode.json) |
+| **OpenCode / T3 Code** | Merge [`examples/opencode.json`](examples/opencode.json) into `~/.config/opencode/opencode.json` |
 | **Aider / Python / CLI** | `OPENAI_BASE_URL=http://127.0.0.1:18443/v1` + `OPENAI_API_KEY=$IDUN_API_KEY` |
 | **Continue / Zed / Hermes / other local tools** | Add a custom OpenAI-compatible provider with `http://127.0.0.1:18443/v1` |
+
+## Commands
+
+- `node idun-proxy.mjs on` — start the local smart proxy
+- `node idun-proxy.mjs status` — show active route (`direct` vs `ssh-tunnel`) and API status
+- `node idun-proxy.mjs models` — list all live IDUN models
+- `node idun-proxy.mjs usage` — open your Feide token-usage dashboard
+- `node idun-proxy.mjs stats` — open live IDUN cluster load stats
+- `node idun-proxy.mjs off` — stop the local proxy
 
 ## Configuration (optional env vars)
 
