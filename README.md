@@ -74,6 +74,8 @@ Paste this into your local AI coding agent:
 | **Aider** | `OPENAI_API_BASE=http://127.0.0.1:18443/v1` + `OPENAI_API_KEY=$IDUN_API_KEY` + `--model openai/<id>` |
 | **Continue / Zed / Hermes / other local tools** | Add a custom OpenAI-compatible provider with `http://127.0.0.1:18443/v1` |
 
+*Beyond coding agents (Python/Jupyter, RAG embeddings, PDF OCR, batch scripts & NTNU usage limits): see [`docs/use-cases.md`](docs/use-cases.md) and [`docs/clients.md`](docs/clients.md).*
+
 ## Commands
 
 - `node idun-proxy.mjs on` — start the local smart proxy
