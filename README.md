@@ -64,6 +64,7 @@ Paste this into your local AI coding agent:
 6. **Connect your AI tool** — point any local OpenAI-compatible client to:
    - **Base URL:** `http://127.0.0.1:18443/v1`
    - **API Key:** `$IDUN_API_KEY` (paste your key in GUI fields, or use `{env:IDUN_API_KEY}` / `{file:...}` in OpenCode)
+   - *Don't have an AI coding tool yet?* Start with **[OpenCode](https://opencode.ai)** (terminal/desktop) or **[Cline](https://cline.bot)** (VS Code extension).
 
 | Tool | How to connect |
 | --- | --- |
