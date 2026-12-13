@@ -3,8 +3,8 @@
 A tiny, zero-dependency Node.js smart proxy for the **NTNU IDUN LLM API** (`https://llm.hpc.ntnu.no/v1`) that works identically on **macOS, Windows, and Linux** — without needing NTNU VPN or `sudo`.
 
 - **On campus (eduroam / NTNU network):** Routes requests **directly** to `https://llm.hpc.ntnu.no` (no SSH tunnel).
-- **Off campus (home / café):** Automatically opens an on-demand SSH tunnel via `login.stud.ntnu.no` with TLS/SNI verification, and closes the SSH tunnel after 3 hours idle.
-- **One `baseURL` everywhere:** Point OpenCode, Cursor, Cline, Continue, or any OpenAI-compatible client to `http://127.0.0.1:18443/v1`.
+- **Off campus (home / café):** Automatically opens an on-demand SSH tunnel via `login.stud.ntnu.no` with TLS/SNI verification. With `idun on`, the proxy stops after 3 hours idle; with `idun proxy` (e.g. macOS LaunchAgent), only the SSH tunnel closes while the lightweight proxy keeps listening.
+- **One `baseURL` everywhere:** Point OpenCode, Cursor, Cline, Continue, or any OpenAI-compatible client to `http://127.0.0.1:18443/v1` (check available model IDs anytime via `GET /v1/models`).
 
 ## Set up with your AI agent
 
@@ -33,7 +33,18 @@ Paste this into Claude Code, Codex, OpenCode, Cursor, or Antigravity:
    node idun-proxy.mjs status
    node idun-proxy.mjs off
    ```
-5. **Configure OpenCode** using [`examples/opencode.json`](examples/opencode.json).
+5. **Connect your AI tool** — point any OpenAI-compatible client to:
+   - **Base URL:** `http://127.0.0.1:18443/v1`
+   - **API Key:** `$IDUN_API_KEY`
+   - **Models:** Fetch live IDs via `curl -H "Authorization: Bearer $IDUN_API_KEY" http://127.0.0.1:18443/v1/models`
+
+| Tool | How to connect |
+| --- | --- |
+| **Cursor** | Settings → Models → Override OpenAI Base URL → `http://127.0.0.1:18443/v1` |
+| **Cline / Roo Code** | API Provider: *OpenAI Compatible* → Base URL `http://127.0.0.1:18443/v1` |
+| **OpenCode / T3 Code** | See [`examples/opencode.json`](examples/opencode.json) |
+| **Aider / Python / CLI** | `OPENAI_BASE_URL=http://127.0.0.1:18443/v1` + `OPENAI_API_KEY=$IDUN_API_KEY` |
+| **Continue / Zed / Hermes / other** | Add a custom OpenAI-compatible provider with `http://127.0.0.1:18443/v1` |
 
 ## Configuration (optional env vars)
 

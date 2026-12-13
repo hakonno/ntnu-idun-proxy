@@ -24,6 +24,15 @@ const LOCAL_HTTP_PORT = Number(process.env.IDUN_LOCAL_PORT || 18443);
 const SSH_PORT = LOCAL_HTTP_PORT + 1;
 const IDLE_HOURS = Number(process.env.IDUN_IDLE_HOURS || 3);
 
+if (!Number.isInteger(LOCAL_HTTP_PORT) || LOCAL_HTTP_PORT < 1024 || LOCAL_HTTP_PORT > 65534) {
+  console.error(`Invalid IDUN_LOCAL_PORT: ${process.env.IDUN_LOCAL_PORT} (must be 1024..65534)`);
+  process.exit(1);
+}
+if (!Number.isFinite(IDLE_HOURS) || IDLE_HOURS <= 0) {
+  console.error(`Invalid IDUN_IDLE_HOURS: ${process.env.IDUN_IDLE_HOURS} (must be > 0)`);
+  process.exit(1);
+}
+
 const stateDir = path.join(os.homedir(), ".idun-tunnel");
 const pidFile = path.join(stateDir, "pid");
 const logFile = path.join(stateDir, "tunnel.log");
@@ -31,11 +40,32 @@ fs.mkdirSync(stateDir, { recursive: true });
 
 const log = (msg) => fs.appendFileSync(logFile, `${new Date().toISOString()} ${msg}\n`);
 
+function isOurProcess(pid) {
+  try {
+    if (process.platform === "win32") {
+      const out = execFileSync(
+        "powershell",
+        ["-NoProfile", "-Command", `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`],
+        { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+      );
+      return out.includes("idun-proxy.mjs");
+    }
+    const out = execFileSync("ps", ["-p", String(pid), "-o", "command="], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    return out.includes("idun-proxy.mjs");
+  } catch {
+    return false;
+  }
+}
+
 function readPid() {
   try {
     const pid = Number(fs.readFileSync(pidFile, "utf8").trim());
+    if (!Number.isInteger(pid) || pid <= 0) return null;
     process.kill(pid, 0);
-    return pid;
+    return isOurProcess(pid) ? pid : null;
   } catch {
     return null;
   }
@@ -163,6 +193,10 @@ async function serve({ keepAliveProxy = false } = {}) {
         { stdio: ["ignore", "ignore", "pipe"], windowsHide: true },
       );
       sshProc = proc;
+      proc.on("error", (e) => {
+        log(`ssh spawn error: ${e.message}`);
+        if (sshProc === proc) sshProc = null;
+      });
       proc.stderr.on("data", (d) => log(`ssh: ${d.toString().trim()}`));
       proc.on("exit", (code) => {
         log(`ssh exited (${code})`);
@@ -242,8 +276,15 @@ async function serve({ keepAliveProxy = false } = {}) {
     up.on("error", (e) => {
       log(`upstream error (${route}): ${e.message}`);
       directCache.checkedAt = 0;
-      if (!res.headersSent) res.writeHead(502, { "content-type": "text/plain" });
-      res.end(`idun-proxy upstream error (${route}): ${e.message}\n`);
+      if (!res.headersSent) {
+        res.writeHead(502, { "content-type": "text/plain" });
+        res.end(`idun-proxy upstream error (${route}): ${e.message}\n`);
+      } else {
+        res.destroy();
+      }
+    });
+    res.on("close", () => {
+      if (!res.writableEnded) up.destroy();
     });
     req.pipe(up);
   });
@@ -251,7 +292,11 @@ async function serve({ keepAliveProxy = false } = {}) {
   server.requestTimeout = 0;
   server.headersTimeout = 0;
   server.listen(LOCAL_HTTP_PORT, "127.0.0.1", () => log(`listening on 127.0.0.1:${LOCAL_HTTP_PORT}`));
-  server.on("error", (e) => shutdown(`http server error: ${e.message}`));
+  server.on("error", (e) => {
+    log(`http server error: ${e.message}`);
+    stopSsh(e.message);
+    process.exit(1);
+  });
 }
 
 // ---------- commands ----------
@@ -327,4 +372,4 @@ else if (cmd === "proxy") serve({ keepAliveProxy: true });
 else if (cmd === "on") on();
 else if (cmd === "off") off();
 else if (cmd === "status") status();
-else console.log("Usage: idun on | off | status");
+else console.log("Usage: idun on | off | status | proxy");
