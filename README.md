@@ -56,7 +56,10 @@ Paste this into your local AI coding agent:
 | `IDUN_LOCAL_PORT` | `18443` | Local HTTP proxy port (`SSH_PORT` uses `+1`) |
 | `IDUN_IDLE_HOURS` | `3` | Auto-close SSH tunnel after N idle hours |
 
-## Links
+## Links & Official NTNU HPC Resources
 
-- Official NTNU HPC / IDUN docs: https://www.hpc.ntnu.no/idun/
-- Generate API key: https://ai.hpc.ntnu.no/api-key
+- **Generate personal API key:** https://ai.hpc.ntnu.no/api-key *(store in `IDUN_API_KEY` env var or a `chmod 600` key file — never hardcode it in git-tracked config files)*
+- **Live cluster load & stats:** https://ai.hpc.ntnu.no/stats
+- **Official IDUN LLM API docs:** https://www.hpc.ntnu.no/idun/documentation/
+- **Web chat (Open WebUI):** https://chat.hpc.ntnu.no
+- **Data privacy:** Inference runs locally on NTNU's IDUN cluster (follow NTNU's guidelines for sensitive/confidential data).
