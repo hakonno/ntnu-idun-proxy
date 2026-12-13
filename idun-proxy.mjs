@@ -182,6 +182,7 @@ async function serve({ keepAliveProxy = false } = {}) {
         [
           "-N",
           "-o", "BatchMode=yes",
+          "-o", "StrictHostKeyChecking=accept-new",
           "-o", "ControlMaster=no",
           "-o", "ControlPath=none",
           "-o", "ExitOnForwardFailure=yes",
