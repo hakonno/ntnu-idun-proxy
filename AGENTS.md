@@ -8,14 +8,16 @@ Instructions for AI coding agents helping a user set up `ntnu-idun-proxy`.
 - **NEVER:** Write `IDUN_API_KEY` into any git-tracked file, print the user's API key in chat, or copy private SSH keys between machines.
 
 ## Setup Workflow
-1. **Verify prerequisites:** Confirm Node.js >= 18, `ssh`, and check if `idun` or a proxy on port `18443` already exists (`which idun` / `idun status`).
+1. **Inspect & skip what's already done:** Users may already have an API key, SSH key, or partial setup. Check Node.js >= 18, `ssh`, `which idun`, `~/.ssh/config`, and `IDUN_API_KEY` first, and only run the steps that are missing.
 2. **SSH access to NTNU (for off-campus use):**
    - Ask the user for their NTNU username (if not already in `~/.ssh/config`).
    - If `~/.ssh/id_ed25519_ntnu` does not exist, offer to generate it and guide the user to authorize it (requires their NTNU password once):
      - **macOS/Linux:** `ssh-copy-id -i ~/.ssh/id_ed25519_ntnu.pub <user>@login.stud.ntnu.no`
      - **Windows (PowerShell):** `Get-Content $env:USERPROFILE\.ssh\id_ed25519_ntnu.pub | ssh <user>@login.stud.ntnu.no "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"`
    - Add a `Host ntnu` block to `~/.ssh/config` (`Hostname login.stud.ntnu.no`, `IdentitiesOnly yes`, `ExitOnForwardFailure yes`) and verify with `ssh -o BatchMode=yes ntnu echo OK`.
-3. **API key:** Direct the user to generate a key at `https://ai.hpc.ntnu.no/api-key` and set `IDUN_API_KEY` in their shell profile or OS environment variables. *(macOS gotcha: GUI apps launched from Dock/Spotlight do not inherit `~/.zshrc`; for OpenCode on macOS, `{file:~/.local/share/opencode/idun.key}` with `chmod 600` avoids missing-env issues. Note that the proxy itself forwards the client's `Authorization` header and does not need `IDUN_API_KEY`.)*
+3. **API key:** Ask if the user already has an IDUN API key.
+   - **If not yet:** Give them `https://ai.hpc.ntnu.no/api-key` to request one (note that it arrives by NTNU email after a while), and offer to finish setting up SSH and the proxy now so everything is ready once the email arrives.
+   - **Once they have it:** Guide them to store it safely in `IDUN_API_KEY` (shell profile / OS env var) or a `chmod 600` key file — never in git. *(macOS gotcha: GUI apps launched from Dock/Spotlight do not inherit `~/.zshrc`; for OpenCode on macOS, `{file:~/.local/share/opencode/idun.key}` with `chmod 600` avoids missing-env issues. The proxy itself forwards the client's `Authorization` header and does not need `IDUN_API_KEY`.)*
 4. **Install `idun` command:**
    - **macOS/Linux:** Symlink `idun-proxy.mjs` to `~/.local/bin/idun` (`chmod +x`) and ensure `~/.local/bin` is in `PATH`.
    - **Windows:** Create `%USERPROFILE%\.local\bin\idun.cmd` containing `@echo off` and `node "<abs-path>\idun-proxy.mjs" %*`, and ensure `%USERPROFILE%\.local\bin` is in user `PATH`.
