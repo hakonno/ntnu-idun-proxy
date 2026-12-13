@@ -106,7 +106,7 @@ if (mode === "toomany") { process.stderr.write("Received disconnect from 129.241
 if (mode === "timeout") { process.stderr.write("ssh: connect to host login.stud.ntnu.no port 22: Operation timed out\\n"); process.exit(255); }
 const port = Number(process.argv[process.argv.indexOf("-L") + 1].split(":")[1]);
 const held = [];
-const srv = mode === "echo"
+const srv = mode === "echo" || mode === "vanish"
   ? require("https").createServer({ key: fs.readFileSync(process.env.FAKE_TLS_KEY), cert: fs.readFileSync(process.env.FAKE_TLS_CERT) }, (req, res) => {
       if (process.env.FAKE_UPSTREAM_LOG) fs.appendFileSync(process.env.FAKE_UPSTREAM_LOG, req.method + " " + req.url + "\\n");
       if (req.url === "/v1/reset") return req.socket.destroy();
@@ -130,6 +130,8 @@ const srv = mode === "echo"
   : net.createServer((c) => { if (mode === "dead") c.destroy(); else held.push(c); });
 srv.on("error", () => process.exit(255));
 setTimeout(() => srv.listen(port, "127.0.0.1"), Number(process.env.FAKE_SSH_DELAY_MS || 0));
+// "vanish": the forward stops listening while ssh itself keeps running.
+if (mode === "vanish") { setTimeout(() => srv.close(), 1500); setInterval(() => {}, 1000); }
 `;
 
 function fakeSshEnv(mode) {
@@ -234,7 +236,7 @@ test("broken tunnel is stopped at once and not re-spawned per request", posixOnl
   try {
     child = await startServe(f);
     const first = await get(f.port);
-    assert.equal(first.status, 502);
+    assert.equal(first.status, 502, first.body);
     const [sshPid] = f.spawns();
     await sleep(300);
     assert.equal(alive(sshPid), false, "dead tunnel's ssh was stopped");
@@ -272,8 +274,8 @@ test("ssh left behind by a killed proxy is cleaned up by 'off'", posixOnly, asyn
 const hasOpenssl = spawnSync("openssl", ["version"]).status === 0;
 const echoOnly = { skip: posixOnly.skip || (!hasOpenssl && "needs openssl to make a test certificate") };
 
-function echoEnv() {
-  const f = fakeSshEnv("echo");
+function echoEnv(mode = "echo") {
+  const f = fakeSshEnv(mode);
   const key = path.join(f.dir, "key.pem");
   const cert = path.join(f.dir, "cert.pem");
   const r = spawnSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=unreachable.invalid", "-keyout", key, "-out", cert], { stdio: "ignore" });
@@ -295,7 +297,7 @@ function send(port, { method = "POST", urlPath = "/v1/chat/completions", headers
     req.on("error", (e) => { clearTimeout(timer); resolve({ error: e.message }); });
     if (abortAfterMs) setTimeout(() => { req.destroy(); clearTimeout(timer); resolve({ aborted: true }); }, abortAfterMs);
     for (const c of chunks || []) req.write(c);
-    if (!abortAfterMs) req.end(body);
+    req.end(body);
   });
 }
 
@@ -374,6 +376,7 @@ test("aborted requests never reach IDUN, and a dropped stream ends the client re
     const r = await send(f.port, { headers: { "content-type": "application/json" }, body, abortAfterMs: 300 });
     assert.ok(r.aborted);
     await sleep(1500); // tunnel is up by now
+    assert.equal(f.spawns().length, 1, "the aborted request did start the tunnel");
     assert.equal(fs.readFileSync(upstreamLog, "utf8"), "", "aborted request was not forwarded");
 
     // IDUN drops the connection mid-stream: the client must see the end, not hang.
@@ -416,6 +419,21 @@ test("one reset on a working tunnel does not cut other streams or restart ssh", 
     await sleep(500);
     assert.equal(f.spawns().length, 1, "ssh was not restarted");
     assert.equal((await send(f.port, { method: "GET", urlPath: "/v1/models" })).status, 200);
+  } finally {
+    cleanup(f, child);
+  }
+});
+
+test("requests after the forward vanished restart ssh once and succeed", echoOnly, async () => {
+  const f = echoEnv("vanish");
+  let child;
+  try {
+    child = await startServe(f);
+    assert.equal((await send(f.port, { method: "GET", urlPath: "/v1/models" })).status, 200);
+    await sleep(1800); // first ssh still runs, but its port is closed
+    const results = await Promise.all(Array.from({ length: 10 }, () => send(f.port, { method: "GET", urlPath: "/v1/models" })));
+    assert.equal(f.spawns().length, 2, "exactly one restart");
+    assert.deepEqual(results.map((r) => r.status), Array(10).fill(200));
   } finally {
     cleanup(f, child);
   }

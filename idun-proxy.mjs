@@ -375,10 +375,15 @@ async function serve({ keepAliveProxy = false } = {}) {
   async function ensureSshTunnel() {
     // sshStarting first: while a start is in progress the port may already be open, but the new
     // tunnel generation is not set up yet.
-    if (sshStarting) return sshStarting;
-    if (sshProc && (await portOpen(SSH_PORT, "127.0.0.1", 500))) return true;
+    for (;;) {
+      if (sshStarting) return sshStarting;
+      const genBefore = tunnelGen;
+      if (sshProc && (await portOpen(SSH_PORT, "127.0.0.1", 500))) return true;
+      // Re-check after the await: another request may have started or finished a tunnel meanwhile.
+      if (!sshStarting && tunnelGen === genBefore) break;
+    }
     if (Date.now() < sshBlockedUntil) return false;
-    sshStarting = (async () => {
+    const starting = (async () => {
       stopSsh("restarting");
       // A just-stopped ssh (ours or an orphan) needs a moment to release the port.
       for (let i = 0; i < 20 && (await portOpen(SSH_PORT, "127.0.0.1", 300)); i++) await new Promise((r) => setTimeout(r, 100));
@@ -423,7 +428,7 @@ async function serve({ keepAliveProxy = false } = {}) {
         const text = d.toString().trim();
         if (!text) return;
         log(`ssh: ${text}`);
-        stderrTail = `${stderrTail}\n${text}`.slice(-4096);
+        stderrTail = (stderrTail + d.toString()).slice(-4096); // raw, so a line split across chunks stays whole
       });
       // "close" (not "exit"): it fires only after all stderr output has been read.
       proc.on("close", () => {
@@ -450,10 +455,11 @@ async function serve({ keepAliveProxy = false } = {}) {
       tunnelVerified = false;
       return true;
     })();
+    sshStarting = starting;
     try {
-      return await sshStarting;
+      return await starting;
     } finally {
-      sshStarting = null;
+      if (sshStarting === starting) sshStarting = null;
     }
   }
 
@@ -480,8 +486,11 @@ async function serve({ keepAliveProxy = false } = {}) {
   const directAgent = new https.Agent({ keepAlive: true });
 
   let tunnelCheck = null;
+  let tunnelCheckGen = -1;
   function checkTunnel(timeoutMs = 5000) {
-    tunnelCheck ??= new Promise((resolve) => {
+    if (tunnelCheck && tunnelCheckGen === tunnelGen) return tunnelCheck;
+    tunnelCheckGen = tunnelGen;
+    const check = new Promise((resolve) => {
       const req = https.get(
         { host: "127.0.0.1", port: SSH_PORT, servername: REMOTE_HOST, path: "/v1/models", headers: { host: REMOTE_HOST }, agent: false, timeout: timeoutMs },
         (res) => {
@@ -492,9 +501,10 @@ async function serve({ keepAliveProxy = false } = {}) {
       req.on("timeout", () => req.destroy(new Error("timeout")));
       req.on("error", () => resolve(false));
     }).finally(() => {
-      tunnelCheck = null;
+      if (tunnelCheck === check) tunnelCheck = null;
     });
-    return tunnelCheck;
+    tunnelCheck = check;
+    return check;
   }
 
   function breakTunnel(gen, why) {
