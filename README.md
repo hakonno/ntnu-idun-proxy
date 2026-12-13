@@ -36,9 +36,12 @@ Paste this into your local AI coding agent:
 3. **Export your key:** `export IDUN_API_KEY="sk-..."` (never commit it).
 4. **Run:**
    ```bash
-   node idun-proxy.mjs on
-   node idun-proxy.mjs status
-   node idun-proxy.mjs off
+   node idun-proxy.mjs on      # start local smart proxy
+   node idun-proxy.mjs status  # check route (direct vs ssh-tunnel) & API
+   node idun-proxy.mjs models  # list live available IDUN models
+   node idun-proxy.mjs usage   # open your Feide token-usage dashboard
+   node idun-proxy.mjs stats   # open live IDUN cluster load stats
+   node idun-proxy.mjs off     # stop local proxy
    ```
 5. **Connect your AI tool** — point any OpenAI-compatible client to:
    - **Base URL:** `http://127.0.0.1:18443/v1`
@@ -48,7 +51,7 @@ Paste this into your local AI coding agent:
 | Tool | How to connect |
 | --- | --- |
 | **Cursor** | Settings → Models → Override OpenAI Base URL → `http://127.0.0.1:18443/v1` |
-| **Cline / Roo Code** | API Provider: *OpenAI Compatible* → Base URL `http://127.0.0.1:18443/v1` |
+| **VS Code Copilot Chat / Cline / Kilo Code / Roo Code** | Add custom OpenAI-compatible endpoint → Base URL `http://127.0.0.1:18443/v1` |
 | **OpenCode / T3 Code** | See [`examples/opencode.json`](examples/opencode.json) |
 | **Aider / Python / CLI** | `OPENAI_BASE_URL=http://127.0.0.1:18443/v1` + `OPENAI_API_KEY=$IDUN_API_KEY` |
 | **Continue / Zed / Hermes / other** | Add a custom OpenAI-compatible provider with `http://127.0.0.1:18443/v1` |

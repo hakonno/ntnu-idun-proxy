@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Smart local proxy & on-demand SSH tunnel for the NTNU IDUN LLM API (https://llm.hpc.ntnu.no).
 //
-// Usage: node idun-proxy.mjs on | off | status | proxy
+// Usage: node idun-proxy.mjs on | off | status | models | usage | stats | proxy
 //
 // Environment variables (optional):
 //   IDUN_SSH_HOST   SSH host alias in ~/.ssh/config (default: "ntnu")
@@ -383,10 +383,62 @@ async function status() {
   }
 }
 
+function openUrl(url) {
+  if (process.platform === "darwin") spawn("open", [url], { detached: true, stdio: "ignore" }).unref();
+  else if (process.platform === "win32") spawn("cmd", ["/c", "start", "", url], { detached: true, stdio: "ignore", windowsHide: true }).unref();
+  else spawn("xdg-open", [url], { detached: true, stdio: "ignore" }).unref();
+  console.log(`Opening ${url}`);
+}
+
+async function listModels() {
+  const key = process.env.IDUN_API_KEY;
+  if (!key) {
+    console.error("IDUN_API_KEY is not set in this shell.");
+    process.exit(1);
+  }
+  const pid = readPid();
+  const listening = pid && (await portOpen(LOCAL_HTTP_PORT, "127.0.0.1", 500));
+  const useLocal = Boolean(listening);
+  const res = await new Promise((resolve) => {
+    const mod = useLocal ? http : https;
+    const req = mod.get(
+      {
+        host: useLocal ? "127.0.0.1" : REMOTE_HOST,
+        port: useLocal ? LOCAL_HTTP_PORT : 443,
+        path: "/v1/models",
+        timeout: 10000,
+        headers: { Authorization: `Bearer ${key}` },
+      },
+      (r) => {
+        let body = "";
+        r.on("data", (c) => (body += c));
+        r.on("end", () => resolve({ status: r.statusCode, body }));
+      },
+    );
+    req.on("timeout", () => req.destroy(new Error("timeout")));
+    req.on("error", (e) => resolve({ error: e.message }));
+  });
+  if (res.error) {
+    console.error(`Failed to fetch models: ${res.error}. Try running 'idun on' first.`);
+    process.exit(1);
+  }
+  if (res.status !== 200) {
+    console.error(`API returned HTTP ${res.status}`);
+    process.exit(1);
+  }
+  const data = JSON.parse(res.body).data || [];
+  const ids = data.map((m) => m.id).sort();
+  console.log(`Available IDUN models (${ids.length}):`);
+  for (const id of ids) console.log(`  ${id}`);
+}
+
 const cmd = process.argv[2] || "status";
 if (cmd === "serve") serve({ keepAliveProxy: false });
 else if (cmd === "proxy") serve({ keepAliveProxy: true });
 else if (cmd === "on") on();
 else if (cmd === "off") off();
 else if (cmd === "status") status();
-else console.log("Usage: idun on | off | status | proxy");
+else if (cmd === "models") listModels();
+else if (cmd === "usage" || cmd === "dashboard") openUrl("https://ai.hpc.ntnu.no/api-key/dashboard");
+else if (cmd === "stats") openUrl("https://ai.hpc.ntnu.no/stats");
+else console.log("Usage: idun on | off | status | models | usage | stats | proxy");
