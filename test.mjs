@@ -116,6 +116,13 @@ test("status reports whether the running code matches the file on disk", () => {
     assert.doesNotMatch(bad, /undefined/);
     fs.writeFileSync(runFile, JSON.stringify(info));
 
+    // restart replaces the process, and the new one runs the code on disk
+    const restartRes = runCopy(["restart"]);
+    assert.equal(restartRes.status, 0, `restart failed: ${restartRes.stdout} ${restartRes.stderr}`);
+    assert.match(restartRes.stdout, /Code:\s+current/);
+    const newInfo = JSON.parse(fs.readFileSync(runFile, "utf8"));
+    assert.notEqual(newInfo.pid, info.pid, "restart must start a new process");
+
     const offRes = runCopy(["off"]);
     assert.equal(offRes.status, 0, offRes.stdout);
     assert.equal(fs.existsSync(runFile), false, "run info should be removed on shutdown");
@@ -123,6 +130,48 @@ test("status reports whether the running code matches the file on disk", () => {
     runCopy(["off"]);
     fs.rmSync(fakeHome, { recursive: true, force: true });
     fs.rmSync(copyDir, { recursive: true, force: true });
+  }
+});
+
+test("restart leaves an always-on (service) proxy alone and explains what to do", async () => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "idun-proxy-svc-"));
+  const testPort = String(30440 + Math.floor(Math.random() * 1000));
+  const env = {
+    ...process.env,
+    HOME: fakeHome,
+    USERPROFILE: fakeHome,
+    IDUN_LOCAL_PORT: testPort,
+    IDUN_SSH_HOST: "nonexistent-idun-test-host",
+    IDUN_API_KEY: "",
+  };
+  // Stands in for a LaunchAgent / systemd unit / scheduled task running `proxy`
+  const svc = spawn(process.execPath, [script, "proxy"], { env, stdio: "ignore" });
+  try {
+    const deadline = Date.now() + 10000;
+    let up = false;
+    while (!up && Date.now() < deadline) {
+      up = await new Promise((r) => {
+        const s = net.connect(Number(testPort), "127.0.0.1");
+        s.on("connect", () => { s.destroy(); r(true); });
+        s.on("error", () => r(false));
+      });
+      if (!up) await new Promise((r) => setTimeout(r, 200));
+    }
+    assert.ok(up, "service proxy did not start");
+
+    const res = run(["restart"], env);
+    assert.equal(res.status, 1);
+    assert.match(res.stdout, /always-on mode/);
+    // restart must not stop a service-managed proxy: same pid still owns the port
+    const pidFile = path.join(fakeHome, ".idun-tunnel", `pid-${testPort}`);
+    assert.equal(Number(fs.readFileSync(pidFile, "utf8").trim()), svc.pid);
+    const after = run(["status"], env);
+    assert.match(after.stdout, new RegExp(`IDUN proxy:\\s+on \\(pid ${svc.pid},`));
+  } finally {
+    const exited = new Promise((r) => (svc.exitCode !== null ? r() : svc.once("exit", r)));
+    svc.kill();
+    await exited;
+    fs.rmSync(fakeHome, { recursive: true, force: true });
   }
 });
 

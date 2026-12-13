@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Smart local proxy & on-demand SSH tunnel for the NTNU IDUN LLM API (https://llm.hpc.ntnu.no).
 //
-// Usage: node idun-proxy.mjs on | off | status | models | usage | stats | proxy | --version
+// Usage: node idun-proxy.mjs on | off | restart | status | models | usage | stats | proxy | --version
 //
 // Environment variables (optional):
 //   IDUN_SSH_HOST   SSH host alias in ~/.ssh/config (default: "ntnu")
@@ -752,8 +752,25 @@ async function on() {
     console.log(`IDUN proxy already running -> http://127.0.0.1:${LOCAL_HTTP_PORT}/v1`);
     return status();
   }
-  const self = fileURLToPath(import.meta.url);
-  const child = spawn(process.execPath, [self, "serve"], {
+  if (!(await startVerified())) return;
+  await status();
+}
+
+// Starts an on-demand proxy and checks that the process now owning the port is a new IDUN proxy
+// (not some other program that took the port meanwhile).
+async function startVerified(oldPid = null) {
+  if (!(await startDetached())) return false;
+  const pid = readPid();
+  if (!pid || pid === oldPid) {
+    console.log(`Failed: no new IDUN proxy owns 127.0.0.1:${LOCAL_HTTP_PORT}. See ${logFile}`);
+    process.exitCode = 1;
+    return false;
+  }
+  return true;
+}
+
+async function startDetached() {
+  const child = spawn(process.execPath, [selfPath, "serve"], {
     detached: true,
     stdio: "ignore",
     windowsHide: true,
@@ -764,10 +781,56 @@ async function on() {
   if (!ok) {
     console.log(`failed. See ${logFile}`);
     process.exitCode = 1;
-    return;
+    return false;
   }
   console.log("up.");
-  await status();
+  return true;
+}
+
+const SERVICE_RESTART_HELP = `This proxy runs in always-on mode ('idun-proxy.mjs proxy'), usually started by a service.
+Restart it through that service, so it is not started twice:
+  macOS (LaunchAgent): launchctl kickstart -k gui/$(id -u)/<your LaunchAgent label>
+  Linux (systemd):     systemctl --user restart idun-proxy
+  Windows (task):      schtasks /End /TN "<task name>" then schtasks /Run /TN "<task name>"
+If you started it by hand, stop it with 'idun off' and start it again the same way.`;
+
+// Restarts an on-demand proxy so it runs the code now on disk (e.g. after a git pull). An
+// always-on proxy belongs to a service manager we cannot identify for sure, so it is left alone.
+async function restart() {
+  const pid = readPid();
+  if (!pid) {
+    if (await portOpen(LOCAL_HTTP_PORT, "127.0.0.1", 500)) {
+      console.log(`Failed: an unknown process is listening on 127.0.0.1:${LOCAL_HTTP_PORT}; not touching it.`);
+      process.exitCode = 1;
+      return;
+    }
+    console.log("IDUN proxy is not running; starting it.");
+    if (await startVerified()) await status();
+    return;
+  }
+  const mode = runMode(pid);
+  if (mode !== "serve") {
+    console.log(mode === "proxy" ? SERVICE_RESTART_HELP : `Could not tell how the IDUN proxy (pid ${pid}) was started.\n${SERVICE_RESTART_HELP}`);
+    process.exitCode = 1;
+    return;
+  }
+  const stopped = await stopProxy(pid);
+  if (!stopped.ok) {
+    console.log(`Failed: ${stopped.message}. See ${logFile}`);
+    process.exitCode = 1;
+    return;
+  }
+  const other = readPid();
+  if (other && other !== pid) {
+    console.log(`A new instance is already running (pid ${other}); it was started by something else.`);
+    return status();
+  }
+  if (await portOpen(LOCAL_HTTP_PORT, "127.0.0.1", 500)) {
+    console.log(`Failed: 127.0.0.1:${LOCAL_HTTP_PORT} was taken by an unknown process after stopping the proxy.`);
+    process.exitCode = 1;
+    return;
+  }
+  if (await startVerified(pid)) await status();
 }
 
 // Stops our proxy process and waits until it has really exited, so a following `on` cannot
@@ -823,7 +886,7 @@ function runMode(pid) {
 function restartHint(pid) {
   return runMode(pid) === "proxy"
     ? "Restart it through the service that runs it (see README, Updating)."
-    : "Run 'idun off' and then 'idun on'.";
+    : "Run 'idun restart'.";
 }
 
 async function status() {
@@ -935,8 +998,9 @@ else if (cmd === "serve") serve({ keepAliveProxy: false });
 else if (cmd === "proxy") serve({ keepAliveProxy: true });
 else if (cmd === "on") on();
 else if (cmd === "off") off();
+else if (cmd === "restart") restart();
 else if (cmd === "status") status();
 else if (cmd === "models") listModels();
 else if (cmd === "usage" || cmd === "dashboard") openUrl("https://ai.hpc.ntnu.no/api-key/dashboard");
 else if (cmd === "stats") openUrl("https://ai.hpc.ntnu.no/stats");
-else console.log("Usage: idun on | off | status | models | usage | stats | proxy | --version");
+else console.log("Usage: idun on | off | restart | status | models | usage | stats | proxy | --version");
