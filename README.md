@@ -12,7 +12,7 @@ A tiny, zero-dependency Node.js smart proxy for the **NTNU IDUN LLM API** (`http
 
 Paste this into your local AI coding agent:
 
-> Clone this repository and follow `AGENTS.md` to set up `ntnu-idun-proxy` on my machine.
+> Set up https://github.com/hakonno/ntnu-idun-proxy on my machine.
 
 ## Quick manual setup
 
