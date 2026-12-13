@@ -21,6 +21,9 @@ Instructions for AI coding agents helping a user set up `ntnu-idun-proxy`.
 4. **Install `idun` command:**
    - **macOS/Linux:** Symlink `idun-proxy.mjs` to `~/.local/bin/idun` (`chmod +x`) and ensure `~/.local/bin` is in `PATH`.
    - **Windows:** Create `%USERPROFILE%\.local\bin\idun.cmd` containing `@echo off` and `node "<abs-path>\idun-proxy.mjs" %*`, and ensure `%USERPROFILE%\.local\bin` is in user `PATH`.
-5. **Optional always-on proxy (macOS):** Offer to install a lightweight LaunchAgent running `node <abs-path>/idun-proxy.mjs proxy` so `127.0.0.1:18443` is always ready (~0% CPU idle; uses direct routing on eduroam, on-demand SSH outside campus).
+5. **Optional always-on proxy:** Offer to run `idun-proxy.mjs proxy` automatically at login so `127.0.0.1:18443` is always ready (~0% CPU idle; direct on eduroam, on-demand SSH off-campus):
+   - **macOS:** LaunchAgent (`~/Library/LaunchAgents/...plist`).
+   - **Linux:** systemd user service (`~/.config/systemd/user/idun-proxy.service`).
+   - **Windows:** Scheduled Task at logon (`schtasks` / Task Scheduler) running `node "<abs-path>\idun-proxy.mjs" proxy` hidden.
 6. **Configure client:** Ask which AI tool(s) the user uses (OpenCode, Cursor, Cline/Roo Code, Continue, Aider, Hermes, Python, etc.) and **merge** (never blindly overwrite) `baseURL: http://127.0.0.1:18443/v1` + their API key reference into their config (see `examples/opencode.json` for OpenCode).
 7. **Verify:** Run `idun on` (or `idun status` in a shell with `IDUN_API_KEY` loaded) and confirm `Route: direct` (on campus) or `Route: ssh-tunnel` (off campus) with `Proxy API: OK`.
