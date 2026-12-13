@@ -8,6 +8,20 @@ A tiny, zero-dependency Node.js smart proxy for the **NTNU IDUN LLM API** (`http
 - **Off campus (home / café):** Automatically opens an on-demand SSH tunnel via `login.stud.ntnu.no` with TLS/SNI verification. With `idun on`, the proxy stops after 3 hours idle; with `idun proxy` (e.g. macOS LaunchAgent), only the SSH tunnel closes while the lightweight proxy keeps listening.
 - **One `baseURL` everywhere:** Point OpenCode, Cline, Kilo Code, Roo Code, Continue, Zed, Aider, or any local OpenAI-compatible client to `http://127.0.0.1:18443/v1` (check available model IDs anytime via `GET /v1/models`).
 
+## How it works
+
+| Where you are | Route (`idun status`) | What the proxy does |
+| --- | --- | --- |
+| NTNU network (eduroam, cable) or NTNU VPN | `direct` | HTTPS straight to `llm.hpc.ntnu.no` |
+| Anywhere else | `ssh-tunnel` | Opens one SSH port forward (`ssh -N`, no remote commands) through your NTNU login node, and closes it after 3 h idle |
+| SSH login fails | — | Answers with a JSON `503` + `Retry-After` and a fix hint instead of retrying: 5 s doubling up to 5 min, 15 min for auth errors, so NTNU's login nodes are never hammered |
+
+What it does on the network and your disk:
+- It only connects to `llm.hpc.ntnu.no`, plus your SSH login host when off campus. It has no telemetry.
+- It does not store your API key. It forwards the `Authorization` header your client sends.
+- It only listens on `127.0.0.1`.
+- `~/.idun-tunnel/tunnel.log` holds status lines only, never prompts or keys. It is rotated at 1 MB.
+
 ## Set up with your AI agent
 
 > **Note:** This requires a **local AI coding agent with terminal access** (such as Claude Code, Codex CLI, OpenCode, Cursor, Windsurf, Cline/Roo Code, or Antigravity). A standard web chat (e.g. ChatGPT.com / Claude.ai in the browser) cannot run commands on your computer — use **Quick manual setup** below instead.
@@ -25,7 +39,7 @@ Paste this into your local AI coding agent:
    git clone https://github.com/hakonno/ntnu-idun-proxy.git
    cd ntnu-idun-proxy
    ```
-3. **SSH key & alias** (for off-campus use — skip if you already have `Host ntnu` working):
+3. **SSH key & alias** (for off-campus use — skip if you already have `Host ntnu` working; **employees** use `login.ansatt.ntnu.no` instead of `login.stud.ntnu.no` below; if your `Host ntnu` is used for something else, name the block e.g. `ntnu-idun` and set `IDUN_SSH_HOST=ntnu-idun`):
    ```bash
    # macOS/Linux (do not overwrite if ~/.ssh/id_ed25519_ntnu already exists):
    ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_ntnu -C "ntnu-idun"
@@ -85,6 +99,7 @@ Paste this into your local AI coding agent:
 - `node idun-proxy.mjs stats` — open live IDUN cluster load stats
 - `node idun-proxy.mjs off` — stop the local proxy
 - `node idun-proxy.mjs proxy` — always-on mode for LaunchAgent / systemd / Task Scheduler (closes SSH tunnel after 3h idle while keeping the proxy listening)
+- `node idun-proxy.mjs --version` — print the version
 
 ## Configuration (optional env vars)
 
@@ -103,4 +118,8 @@ The proxy removes an empty `"tools": []` from `/v1/chat/completions` requests, b
 - **Live cluster load & stats:** https://ai.hpc.ntnu.no/stats
 - **Official IDUN LLM API docs:** https://www.hpc.ntnu.no/idun/documentation/ai-coding-assistant-and-large-language-models-llms-on-idun/
 - **Web chat (Open WebUI):** https://chat.hpc.ntnu.no
-- **Data privacy:** Inference runs locally on NTNU's IDUN cluster (follow NTNU's guidelines for sensitive/confidential data).
+- **Data privacy:** NTNU states that data does not leave the NTNU network and that API calls are not stored ([IDUN LLM docs](https://www.hpc.ntnu.no/idun/documentation/ai-coding-assistant-and-large-language-models-llms-on-idun/)). NTNU's [AI policy](https://i.ntnu.no/wiki/-/wiki/English/Use%20of%20ICT%20tools%20with%20generative%20artificial%20intelligence%20at%20NTNU%20-%20policy) still applies: personal or protected data needs approval. IDUN LLM is not one of NTNU's listed approved AI tools, so check what data classification you may use.
+
+## Support
+
+This is an unofficial community tool. Report problems with it at [GitHub Issues](https://github.com/hakonno/ntnu-idun-proxy/issues), not to NTNU HPC support. Questions about IDUN itself (models, keys, quotas) go to NTNU HPC.
