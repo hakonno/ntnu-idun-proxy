@@ -17,7 +17,12 @@ Paste this into your local AI coding agent:
 ## Quick manual setup
 
 1. **Requirements:** Node.js >= 18, `ssh`, and an NTNU IDUN API key from [ai.hpc.ntnu.no/api-key](https://ai.hpc.ntnu.no/api-key) *(please read and follow [NTNU's official IDUN / LLM API guidelines](https://www.hpc.ntnu.no/idun/documentation/) before requesting a key)*.
-2. **SSH alias** (for off-campus use) in `~/.ssh/config`:
+2. **SSH key & alias** (for off-campus use):
+   ```bash
+   ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_ntnu -C "ntnu-idun"
+   # macOS/Linux: ssh-copy-id -i ~/.ssh/id_ed25519_ntnu.pub <your-ntnu-username>@login.stud.ntnu.no
+   ```
+   Add to `~/.ssh/config`:
    ```sshconfig
    Host ntnu
        Hostname login.stud.ntnu.no

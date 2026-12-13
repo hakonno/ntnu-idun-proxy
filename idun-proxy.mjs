@@ -36,9 +36,9 @@ if (!Number.isFinite(IDLE_HOURS) || IDLE_HOURS <= 0) {
 const stateDir = path.join(os.homedir(), ".idun-tunnel");
 const pidFile = path.join(stateDir, "pid");
 const logFile = path.join(stateDir, "tunnel.log");
-fs.mkdirSync(stateDir, { recursive: true });
+fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
 
-const log = (msg) => fs.appendFileSync(logFile, `${new Date().toISOString()} ${msg}\n`);
+const log = (msg) => fs.appendFileSync(logFile, `${new Date().toISOString()} ${msg}\n`, { mode: 0o600 });
 
 function isOurProcess(pid) {
   try {
@@ -84,11 +84,12 @@ function portOpen(port, host = "127.0.0.1", timeoutMs = 1500) {
   });
 }
 
-async function waitForPort(port, ms) {
+async function waitForPort(port, ms, shouldAbort = () => false) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
+    if (shouldAbort()) return false;
     if (await portOpen(port)) return true;
-    await new Promise((r) => setTimeout(r, 300));
+    await new Promise((r) => setTimeout(r, 250));
   }
   return false;
 }
@@ -151,7 +152,6 @@ function checkLocalApi(timeoutMs = 10000) {
 
 // ---------- smart proxy server ----------
 async function serve({ keepAliveProxy = false } = {}) {
-  fs.writeFileSync(pidFile, String(process.pid));
   log(`serve start pid=${process.pid} mode=${keepAliveProxy ? "proxy" : "on-demand"}`);
 
   let sshProc = null;
@@ -192,21 +192,25 @@ async function serve({ keepAliveProxy = false } = {}) {
           "-o", "ServerAliveInterval=30",
           "-o", "ServerAliveCountMax=3",
           "-L", `127.0.0.1:${SSH_PORT}:${REMOTE_HOST}:443`,
+          "--",
           SSH_HOST,
         ],
         { stdio: ["ignore", "ignore", "pipe"], windowsHide: true },
       );
       sshProc = proc;
+      let aborted = false;
       proc.on("error", (e) => {
+        aborted = true;
         log(`ssh spawn error: ${e.message}`);
         if (sshProc === proc) sshProc = null;
       });
       proc.stderr.on("data", (d) => log(`ssh: ${d.toString().trim()}`));
       proc.on("exit", (code) => {
+        aborted = true;
         log(`ssh exited (${code})`);
         if (sshProc === proc) sshProc = null;
       });
-      const ok = await waitForPort(SSH_PORT, 20000);
+      const ok = await waitForPort(SSH_PORT, 20000, () => aborted);
       if (!ok) stopSsh("failed to open port");
       return ok;
     })();
@@ -295,7 +299,10 @@ async function serve({ keepAliveProxy = false } = {}) {
 
   server.requestTimeout = 0;
   server.headersTimeout = 0;
-  server.listen(LOCAL_HTTP_PORT, "127.0.0.1", () => log(`listening on 127.0.0.1:${LOCAL_HTTP_PORT}`));
+  server.listen(LOCAL_HTTP_PORT, "127.0.0.1", () => {
+    fs.writeFileSync(pidFile, String(process.pid), { mode: 0o600 });
+    log(`listening on 127.0.0.1:${LOCAL_HTTP_PORT}`);
+  });
   server.on("error", (e) => {
     log(`http server error: ${e.message}`);
     stopSsh(e.message);
@@ -357,8 +364,14 @@ async function status() {
     return;
   }
 
+  if (!pid) {
+    console.log(`IDUN proxy:  unknown process is listening on 127.0.0.1:${LOCAL_HTTP_PORT} (refusing to send IDUN_API_KEY)`);
+    console.log("Tip:         Set IDUN_LOCAL_PORT to another port or stop the conflicting process.");
+    return;
+  }
+
   const r = await checkLocalApi();
-  console.log(`IDUN proxy:  on (pid ${pid || "managed"}, 127.0.0.1:${LOCAL_HTTP_PORT})`);
+  console.log(`IDUN proxy:  on (pid ${pid}, 127.0.0.1:${LOCAL_HTTP_PORT})`);
   if (r.error) {
     console.log(`Proxy API:   failed (${r.error})`);
   } else if (r.status === 200) {

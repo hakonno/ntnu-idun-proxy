@@ -33,6 +33,7 @@ test("e2e lifecycle (on -> status -> off) in isolated HOME and port", () => {
     HOME: fakeHome,
     USERPROFILE: fakeHome,
     IDUN_LOCAL_PORT: testPort,
+    IDUN_SSH_HOST: "nonexistent-idun-test-host",
     IDUN_API_KEY: "",
   };
 
