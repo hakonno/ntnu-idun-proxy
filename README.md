@@ -70,7 +70,8 @@ Paste this into your local AI coding agent:
 | --- | --- |
 | **VS Code Copilot Chat / Cline / Kilo Code / Roo Code** | Add custom OpenAI-compatible endpoint → Base URL `http://127.0.0.1:18443/v1` |
 | **OpenCode / T3 Code** | Merge [`examples/opencode.json`](examples/opencode.json) into `~/.config/opencode/opencode.json` |
-| **Aider / Python / CLI** | `OPENAI_BASE_URL=http://127.0.0.1:18443/v1` + `OPENAI_API_KEY=$IDUN_API_KEY` |
+| **Python / OpenAI SDK** | `OPENAI_BASE_URL=http://127.0.0.1:18443/v1` + `OPENAI_API_KEY=$IDUN_API_KEY` |
+| **Aider** | `OPENAI_API_BASE=http://127.0.0.1:18443/v1` + `OPENAI_API_KEY=$IDUN_API_KEY` + `--model openai/<id>` |
 | **Continue / Zed / Hermes / other local tools** | Add a custom OpenAI-compatible provider with `http://127.0.0.1:18443/v1` |
 
 ## Commands
@@ -81,6 +82,7 @@ Paste this into your local AI coding agent:
 - `node idun-proxy.mjs usage` — open your Feide token-usage dashboard
 - `node idun-proxy.mjs stats` — open live IDUN cluster load stats
 - `node idun-proxy.mjs off` — stop the local proxy
+- `node idun-proxy.mjs proxy` — always-on mode for LaunchAgent / systemd / Task Scheduler (closes SSH tunnel after 3h idle while keeping the proxy listening)
 
 ## Configuration (optional env vars)
 
