@@ -1,0 +1,44 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "idun/Inferact/GLM-5.3-NVFP4",
+  "small_model": "idun/openai/gpt-oss-120b",
+  "provider": {
+    "idun": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "NTNU IDUN",
+      "options": {
+        "baseURL": "http://127.0.0.1:18443/v1",
+        "apiKey": "{env:IDUN_API_KEY}",
+        "headerTimeout": 600000,
+        "chunkTimeout": 300000
+      },
+      "models": {
+        "Inferact/GLM-5.3-NVFP4": {
+          "name": "GLM 5.3 (IDUN)",
+          "tool_call": true,
+          "reasoning": true,
+          "limit": { "context": 400000, "output": 32000 }
+        },
+        "moonshotai/Kimi-K2.6": {
+          "name": "Kimi K2.6 (IDUN)",
+          "tool_call": true,
+          "reasoning": true,
+          "attachment": true,
+          "limit": { "context": 174000, "output": 32000 }
+        },
+        "mistralai/Mistral-Medium-3.5-128B": {
+          "name": "Mistral Medium 3.5 (IDUN)",
+          "tool_call": true,
+          "attachment": true,
+          "limit": { "context": 174000, "output": 32000 }
+        },
+        "openai/gpt-oss-120b": {
+          "name": "gpt-oss-120b (IDUN)",
+          "tool_call": true,
+          "reasoning": true,
+          "limit": { "context": 87000, "output": 32000 }
+        }
+      }
+    }
+  }
+}
