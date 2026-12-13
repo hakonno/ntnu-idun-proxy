@@ -13,6 +13,7 @@
 // The proxy itself never adds a key: it forwards the client's Authorization header.
 
 import { spawn, execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
@@ -43,6 +44,10 @@ if (!Number.isFinite(IDLE_HOURS) || IDLE_HOURS <= 0) {
 const stateDir = path.join(os.homedir(), ".idun-tunnel");
 const pidFile = path.join(stateDir, `pid-${LOCAL_HTTP_PORT}`);
 const sshPidFile = path.join(stateDir, `sshpid-${LOCAL_HTTP_PORT}`);
+// Written by the running proxy: which code it runs, so `status` can spot a process that still runs
+// code from before a `git pull`.
+const runFile = path.join(stateDir, `run-${LOCAL_HTTP_PORT}.json`);
+const selfPath = fileURLToPath(import.meta.url);
 const logFile = path.join(stateDir, "tunnel.log");
 fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
 
@@ -245,6 +250,39 @@ function removeIfOwnedBy(file, pid) {
   } catch {}
 }
 
+function fileSha256(file) {
+  return crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+}
+
+function readRunInfo(pid) {
+  try {
+    const run = JSON.parse(fs.readFileSync(runFile, "utf8"));
+    const valid =
+      run?.pid === pid &&
+      /^[0-9a-f]{64}$/.test(run.sha256) &&
+      typeof run.version === "string" &&
+      typeof run.startedAt === "string" &&
+      (run.mode === "serve" || run.mode === "proxy");
+    return valid ? run : null;
+  } catch {
+    return null;
+  }
+}
+
+// "current" / "differs" compare the running code with the file this command runs from;
+// "unknown" when the running process left no (valid) run info, e.g. it predates this check.
+function codeFreshness(pid) {
+  const run = readRunInfo(pid);
+  if (!run) return { state: "unknown" };
+  let disk;
+  try {
+    disk = fileSha256(selfPath);
+  } catch {
+    return { state: "unknown" };
+  }
+  return { state: run.sha256 === disk ? "current" : "differs", run };
+}
+
 function portOpen(port, host = "127.0.0.1", timeoutMs = 1500) {
   return new Promise((resolve) => {
     const s = net.connect({ host, port });
@@ -331,6 +369,12 @@ function checkLocalApi(timeoutMs = 25000) {
 // ---------- smart proxy server ----------
 async function serve({ keepAliveProxy = false } = {}) {
   log(`serve start pid=${process.pid} mode=${keepAliveProxy ? "proxy" : "on-demand"}`);
+  let ownSha256 = null;
+  try {
+    ownSha256 = fileSha256(selfPath); // before listening, so it describes the code actually loaded
+  } catch (e) {
+    log(`could not hash ${selfPath}: ${e.message}`);
+  }
 
   let sshProc = null;
   let sshStarting = null;
@@ -494,6 +538,9 @@ async function serve({ keepAliveProxy = false } = {}) {
   const shutdown = (why) => {
     log(`shutdown: ${why}`);
     stopSsh(why);
+    if (readRunInfo(process.pid)) {
+      try { fs.unlinkSync(runFile); } catch {}
+    }
     try {
       if (fs.existsSync(pidFile) && Number(fs.readFileSync(pidFile, "utf8").trim()) === process.pid) {
         fs.unlinkSync(pidFile);
@@ -672,6 +719,24 @@ async function serve({ keepAliveProxy = false } = {}) {
     // running instance's tunnel.
     killOrphanSsh();
     fs.writeFileSync(pidFile, String(process.pid), { mode: 0o600 });
+    if (ownSha256) {
+      const info = {
+        pid: process.pid,
+        version: VERSION,
+        sha256: ownSha256,
+        script: selfPath,
+        mode: keepAliveProxy ? "proxy" : "serve",
+        startedAt: new Date().toISOString(),
+      };
+      const tmp = `${runFile}.${process.pid}.tmp`;
+      try {
+        fs.writeFileSync(tmp, `${JSON.stringify(info)}\n`, { mode: 0o600 });
+        fs.renameSync(tmp, runFile);
+      } catch (e) {
+        log(`could not write ${runFile}: ${e.message}`); // only `status` needs it; keep serving
+        try { fs.unlinkSync(tmp); } catch {}
+      }
+    }
     log(`listening on 127.0.0.1:${LOCAL_HTTP_PORT}`);
   });
   server.on("error", (e) => {
@@ -722,7 +787,11 @@ async function stopProxy(pid) {
     if (gone) killOrphanSsh(); // SIGKILL skips the proxy's own cleanup of its ssh child
   }
   if (!gone) return { ok: false, message: `could not stop the IDUN proxy (pid ${pid})` };
+  // taskkill /F and SIGKILL skip the proxy's own cleanup of its state files
   removeIfOwnedBy(pidFile, pid);
+  if (readRunInfo(pid)) {
+    try { fs.unlinkSync(runFile); } catch {}
+  }
   return { ok: true };
 }
 
@@ -741,6 +810,20 @@ async function off() {
     return;
   }
   console.log("IDUN proxy stopped.");
+}
+
+// How the running proxy was started: from its run info, else from its command line.
+function runMode(pid) {
+  const run = readRunInfo(pid);
+  if (run?.mode === "proxy" || run?.mode === "serve") return run.mode;
+  const m = commandLine(pid).trim().match(/\b(proxy|serve)["']?$/);
+  return m ? m[1] : null;
+}
+
+function restartHint(pid) {
+  return runMode(pid) === "proxy"
+    ? "Restart it through the service that runs it (see README, Updating)."
+    : "Run 'idun off' and then 'idun on'.";
 }
 
 async function status() {
@@ -768,8 +851,23 @@ async function status() {
     return;
   }
 
-  const r = await checkLocalApi();
   console.log(`IDUN proxy:  on (pid ${pid}, 127.0.0.1:${LOCAL_HTTP_PORT})`);
+  // Before the API check, so it shows even when the upstream hangs.
+  const fresh = codeFreshness(pid);
+  if (fresh.state === "current") {
+    console.log(`Code:        current (ntnu-idun-proxy ${VERSION}, same as the file on disk)`);
+  } else if (fresh.state === "differs") {
+    const where = fresh.run.script && fresh.run.script !== selfPath ? ` from ${fresh.run.script}` : "";
+    console.log(
+      `Code:        OUTDATED: the running ntnu-idun-proxy (${fresh.run.version}${where}, started ${fresh.run.startedAt}) ` +
+        `differs from the file on disk (${VERSION}). ${restartHint(pid)}`,
+    );
+  } else {
+    console.log(
+      `Code:        unknown (cannot verify which code the running process runs, e.g. it was started by an older version). ${restartHint(pid)}`,
+    );
+  }
+  const r = await checkLocalApi();
   if (r.error) {
     console.log(`Proxy API:   failed (${r.error})`);
   } else if (r.status === 200) {

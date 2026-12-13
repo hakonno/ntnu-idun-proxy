@@ -73,6 +73,59 @@ test("e2e lifecycle (on -> status -> off) in isolated HOME and port", () => {
   }
 });
 
+test("status reports whether the running code matches the file on disk", () => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "idun-proxy-fresh-"));
+  // A copy we can edit; it keeps the name idun-proxy.mjs because the pid check looks for it.
+  const copyDir = fs.mkdtempSync(path.join(os.tmpdir(), "idun-proxy-copy-"));
+  const copy = path.join(copyDir, "idun-proxy.mjs");
+  fs.copyFileSync(script, copy);
+  const testPort = String(29440 + Math.floor(Math.random() * 1000));
+  const env = {
+    ...process.env,
+    HOME: fakeHome,
+    USERPROFILE: fakeHome,
+    IDUN_LOCAL_PORT: testPort,
+    IDUN_SSH_HOST: "nonexistent-idun-test-host",
+    IDUN_API_KEY: "",
+  };
+  const runCopy = (args) => spawnSync(process.execPath, [copy, ...args], { encoding: "utf8", env, timeout: 20000 });
+  const runFile = path.join(fakeHome, ".idun-tunnel", `run-${testPort}.json`);
+
+  try {
+    const onRes = runCopy(["on"]);
+    assert.equal(onRes.status, 0, `on failed: ${onRes.stdout} ${onRes.stderr}`);
+    assert.match(onRes.stdout, /Code:\s+current \(ntnu-idun-proxy /);
+
+    const info = JSON.parse(fs.readFileSync(runFile, "utf8"));
+    assert.equal(info.mode, "serve");
+
+    // A `git pull` changes the file while the old code keeps running
+    fs.appendFileSync(copy, "\n// changed on disk\n");
+    const changed = runCopy(["status"]);
+    assert.match(changed.stdout, /Code:\s+OUTDATED: the running ntnu-idun-proxy .* differs from the file on disk/);
+    assert.match(changed.stdout, /Run 'idun /);
+
+    // Run info that is invalid or belongs to another pid is never trusted
+    fs.writeFileSync(runFile, "{not json");
+    assert.match(runCopy(["status"]).stdout, /Code:\s+unknown/);
+    fs.writeFileSync(runFile, JSON.stringify({ ...info, pid: info.pid + 1 }));
+    assert.match(runCopy(["status"]).stdout, /Code:\s+unknown/);
+    fs.writeFileSync(runFile, JSON.stringify({ ...info, sha256: "abc", version: undefined }));
+    const bad = runCopy(["status"]).stdout;
+    assert.match(bad, /Code:\s+unknown/);
+    assert.doesNotMatch(bad, /undefined/);
+    fs.writeFileSync(runFile, JSON.stringify(info));
+
+    const offRes = runCopy(["off"]);
+    assert.equal(offRes.status, 0, offRes.stdout);
+    assert.equal(fs.existsSync(runFile), false, "run info should be removed on shutdown");
+  } finally {
+    runCopy(["off"]);
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+    fs.rmSync(copyDir, { recursive: true, force: true });
+  }
+});
+
 test("refuses to send IDUN_API_KEY to an unknown listener on the port", async () => {
   const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "idun-proxy-conflict-"));
   let receivedAuth = null;
