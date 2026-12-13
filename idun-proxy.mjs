@@ -19,7 +19,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SSH_HOST = process.env.IDUN_SSH_HOST || "ntnu";
-const REMOTE_HOST = "llm.hpc.ntnu.no";
+// IDUN_TEST_REMOTE_HOST is only for test.mjs (simulates being off campus); not a user setting.
+const REMOTE_HOST = process.env.IDUN_TEST_REMOTE_HOST || "llm.hpc.ntnu.no";
+const ISSUES_URL = "https://github.com/hakonno/ntnu-idun-proxy/issues";
 const LOCAL_HTTP_PORT = Number(process.env.IDUN_LOCAL_PORT || 18443);
 const SSH_PORT = LOCAL_HTTP_PORT + 1;
 const IDLE_HOURS = Number(process.env.IDUN_IDLE_HOURS || 3);
@@ -35,32 +37,74 @@ if (!Number.isFinite(IDLE_HOURS) || IDLE_HOURS <= 0) {
 
 const stateDir = path.join(os.homedir(), ".idun-tunnel");
 const pidFile = path.join(stateDir, `pid-${LOCAL_HTTP_PORT}`);
+const sshPidFile = path.join(stateDir, `sshpid-${LOCAL_HTTP_PORT}`);
 const logFile = path.join(stateDir, "tunnel.log");
 fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
 
 const log = (msg) => fs.appendFileSync(logFile, `${new Date().toISOString()} ${msg}\n`, { mode: 0o600 });
 
-function isOurProcess(pid) {
+// SSH failures that retrying cannot fix: wait long so we never hammer NTNU's shared login nodes
+// (OpenSSH there penalises repeated failed logins per source IP).
+const PERMANENT_SSH_ERROR =
+  /Permission denied|Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|Bad configuration option|Too many authentication failures|no such identity/i;
+const PERMANENT_BLOCK_MS = 15 * 60_000;
+const BACKOFF_BASE_MS = 5_000;
+const BACKOFF_MAX_MS = 300_000;
+
+function commandLine(pid) {
   try {
     if (process.platform === "linux") {
-      return fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").includes("idun-proxy.mjs");
+      return fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0/g, " ");
     }
     if (process.platform === "win32") {
-      const out = execFileSync(
+      return execFileSync(
         "powershell",
         ["-NoProfile", "-Command", `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`],
         { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
       );
-      return out.includes("idun-proxy.mjs");
     }
-    const out = execFileSync("ps", ["-p", String(pid), "-o", "command="], {
+    return execFileSync("ps", ["-ww", "-p", String(pid), "-o", "command="], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     });
-    return out.includes("idun-proxy.mjs");
   } catch {
-    return false;
+    return "";
   }
+}
+
+const isOurProcess = (pid) => commandLine(pid).includes("idun-proxy.mjs");
+
+function isOurSsh(pid) {
+  const cmd = commandLine(pid);
+  return /ssh/i.test(cmd) && cmd.includes(`127.0.0.1:${SSH_PORT}:${REMOTE_HOST}:443`);
+}
+
+// An ssh child survives a crashed or SIGKILLed proxy. Left alone it keeps a login session open
+// on NTNU and makes every new tunnel attempt log in only to fail binding the same local port.
+function killOrphanSsh() {
+  let pid;
+  try {
+    pid = Number(fs.readFileSync(sshPidFile, "utf8").trim());
+  } catch {
+    return null;
+  }
+  try { fs.unlinkSync(sshPidFile); } catch {}
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid || !isOurSsh(pid)) return null;
+  try {
+    process.kill(pid);
+    log(`killed orphaned ssh tunnel pid=${pid}`);
+    return pid;
+  } catch {
+    return null;
+  }
+}
+
+function sendProxyError(res, status, message, retryAfterSec) {
+  if (res.headersSent) return res.destroy();
+  const headers = { "content-type": "application/json" };
+  if (retryAfterSec) headers["retry-after"] = String(retryAfterSec);
+  res.writeHead(status, headers);
+  res.end(`${JSON.stringify({ error: { message: `idun-proxy: ${message}`, type: "idun_proxy_error", code: String(status) } })}\n`);
 }
 
 function readPid() {
@@ -120,7 +164,8 @@ function checkDirectApi(timeoutMs = 3500) {
   });
 }
 
-function checkLocalApi(timeoutMs = 10000) {
+// Longer than the 20 s the proxy may spend opening an SSH tunnel on the first request.
+function checkLocalApi(timeoutMs = 25000) {
   return new Promise((resolve) => {
     const key = process.env.IDUN_API_KEY;
     const req = http.get(
@@ -136,10 +181,16 @@ function checkLocalApi(timeoutMs = 10000) {
         res.on("data", (c) => (body += c));
         res.on("end", () => {
           let n = null;
-          try { n = JSON.parse(body).data?.length ?? null; } catch {}
+          let message = null;
+          try {
+            const j = JSON.parse(body);
+            n = j.data?.length ?? null;
+            message = j.error?.message ?? null;
+          } catch {}
           resolve({
             status: res.statusCode,
             models: n,
+            message,
             route: res.headers["x-idun-route"] || "unknown",
           });
         });
@@ -158,12 +209,46 @@ async function serve({ keepAliveProxy = false } = {}) {
   let sshStarting = null;
   let lastUse = Date.now();
   let directCache = { ok: false, checkedAt: 0 };
+  let directProbe = null;
 
-  async function isDirectReachable() {
-    if (Date.now() - directCache.checkedAt < 30_000) return directCache.ok;
-    const ok = await portOpen(443, REMOTE_HOST, 1500);
-    directCache = { ok, checkedAt: Date.now() };
-    return ok;
+  // SSH failure bookkeeping (backoff / circuit breaker).
+  let sshFails = 0;
+  let sshBlockedUntil = 0;
+  let sshLastError = "";
+  let sshPermanent = false;
+  // Each new tunnel gets a generation number so late errors from an old tunnel cannot stop a new one.
+  let tunnelGen = 0;
+  let tunnelVerified = false; // true once NTNU has answered through the current tunnel
+  let tunnelBrokenGen = -1;
+  const newTunnelAgent = () => new https.Agent({ keepAlive: true, servername: REMOTE_HOST });
+  let tunnelAgent = newTunnelAgent();
+
+  // A real HTTPS request, not just a TCP connect: captive portals and hijacking networks accept
+  // TCP on port 443, but only the real gateway completes a TLS handshake verified for REMOTE_HOST.
+  // Any HTTP status (normally 401 without a key) proves the direct route works.
+  function probeDirect(timeoutMs = 2500) {
+    return new Promise((resolve) => {
+      const req = https.get(
+        { host: REMOTE_HOST, port: 443, path: "/v1/models", timeout: timeoutMs, agent: false },
+        (res) => {
+          res.resume();
+          resolve(true);
+        },
+      );
+      req.on("timeout", () => req.destroy(new Error("timeout")));
+      req.on("error", () => resolve(false));
+    });
+  }
+
+  function isDirectReachable() {
+    const ttl = directCache.ok ? 30_000 : 60_000;
+    if (Date.now() - directCache.checkedAt < ttl) return directCache.ok;
+    directProbe ??= probeDirect().then((ok) => {
+      directCache = { ok, checkedAt: Date.now() };
+      directProbe = null;
+      return ok;
+    });
+    return directProbe;
   }
 
   function stopSsh(why) {
@@ -172,13 +257,33 @@ async function serve({ keepAliveProxy = false } = {}) {
     const p = sshProc;
     sshProc = null;
     try { p.kill(); } catch {}
+    try {
+      if (Number(fs.readFileSync(sshPidFile, "utf8").trim()) === p.pid) fs.unlinkSync(sshPidFile);
+    } catch {}
+  }
+
+  function recordSshFailure(reason) {
+    sshLastError = reason || sshLastError || "unknown error";
+    sshPermanent = PERMANENT_SSH_ERROR.test(sshLastError);
+    sshFails++;
+    const wait = sshPermanent
+      ? PERMANENT_BLOCK_MS
+      : Math.min(BACKOFF_BASE_MS * 2 ** (sshFails - 1), BACKOFF_MAX_MS);
+    sshBlockedUntil = Date.now() + wait;
+    log(`ssh failure #${sshFails} (${sshPermanent ? "permanent" : "transient"}), next attempt in ${Math.round(wait / 1000)}s: ${sshLastError}`);
   }
 
   async function ensureSshTunnel() {
     if (sshProc && (await portOpen(SSH_PORT, "127.0.0.1", 500))) return true;
     if (sshStarting) return sshStarting;
+    if (Date.now() < sshBlockedUntil) return false;
     sshStarting = (async () => {
       stopSsh("restarting");
+      if (await portOpen(SSH_PORT, "127.0.0.1", 500)) {
+        // Spawning ssh now would log in to NTNU only to fail binding the port.
+        recordSshFailure(`local port ${SSH_PORT} is already in use by another process (an old ssh tunnel?). Run 'idun off', or set IDUN_LOCAL_PORT to another port`);
+        return false;
+      }
       log(`starting ssh tunnel via ${SSH_HOST}`);
       const proc = spawn(
         "ssh",
@@ -186,6 +291,7 @@ async function serve({ keepAliveProxy = false } = {}) {
           "-N",
           "-o", "BatchMode=yes",
           "-o", "StrictHostKeyChecking=accept-new",
+          "-o", "ConnectTimeout=10",
           "-o", "ControlMaster=no",
           "-o", "ControlPath=none",
           "-o", "ExitOnForwardFailure=yes",
@@ -198,21 +304,40 @@ async function serve({ keepAliveProxy = false } = {}) {
         { stdio: ["ignore", "ignore", "pipe"], windowsHide: true },
       );
       sshProc = proc;
+      if (proc.pid) {
+        try { fs.writeFileSync(sshPidFile, String(proc.pid), { mode: 0o600 }); } catch {}
+      }
       let aborted = false;
+      let lastStderr = "";
       proc.on("error", (e) => {
         aborted = true;
+        lastStderr = `cannot run ssh: ${e.message}`;
         log(`ssh spawn error: ${e.message}`);
         if (sshProc === proc) sshProc = null;
       });
-      proc.stderr.on("data", (d) => log(`ssh: ${d.toString().trim()}`));
+      proc.stderr.on("data", (d) => {
+        const text = d.toString().trim();
+        if (!text) return;
+        log(`ssh: ${text}`);
+        lastStderr = text.split(/\r?\n/).pop();
+      });
       proc.on("exit", (code) => {
         aborted = true;
         log(`ssh exited (${code})`);
         if (sshProc === proc) sshProc = null;
+        try {
+          if (Number(fs.readFileSync(sshPidFile, "utf8").trim()) === proc.pid) fs.unlinkSync(sshPidFile);
+        } catch {}
       });
       const ok = await waitForPort(SSH_PORT, 20000, () => aborted);
-      if (!ok) stopSsh("failed to open port");
-      return ok;
+      if (!ok) {
+        stopSsh("failed to open port");
+        recordSshFailure(lastStderr || "ssh did not open the tunnel within 20s");
+        return false;
+      }
+      tunnelGen++;
+      tunnelVerified = false;
+      return true;
     })();
     try {
       return await sshStarting;
@@ -242,7 +367,6 @@ async function serve({ keepAliveProxy = false } = {}) {
   }, 60_000).unref();
 
   const directAgent = new https.Agent({ keepAlive: true });
-  const tunnelAgent = new https.Agent({ keepAlive: true, servername: REMOTE_HOST });
 
   const server = http.createServer(async (req, res) => {
     lastUse = Date.now();
@@ -251,18 +375,29 @@ async function serve({ keepAliveProxy = false } = {}) {
     let targetPort = 443;
     let agent = directAgent;
     let route = "direct";
+    let gen = -1;
 
     if (!useDirect) {
       route = "ssh-tunnel";
       const ok = await ensureSshTunnel();
       if (!ok) {
-        res.writeHead(502, { "content-type": "text/plain" });
-        res.end(`idun-proxy: failed to establish SSH tunnel via ${SSH_HOST}. See ${logFile}\n`);
+        const retry = Math.max(1, Math.ceil((sshBlockedUntil - Date.now()) / 1000));
+        const last = sshLastError ? ` Last error: ${sshLastError}.` : "";
+        const fix = sshPermanent
+          ? ` Fix the SSH setup (test with: ssh -o BatchMode=yes ${SSH_HOST} echo OK), then run 'idun off' and 'idun on' to retry now.`
+          : "";
+        sendProxyError(
+          res,
+          503,
+          `SSH tunnel via '${SSH_HOST}' is unavailable; next attempt in ${retry}s.${last}${fix} Log: ${logFile}. Problems with this tool: ${ISSUES_URL}`,
+          retry,
+        );
         return;
       }
       targetHost = "127.0.0.1";
       targetPort = SSH_PORT;
       agent = tunnelAgent;
+      gen = tunnelGen;
     }
 
     const headers = { ...req.headers, host: REMOTE_HOST };
@@ -277,22 +412,38 @@ async function serve({ keepAliveProxy = false } = {}) {
         headers,
       },
       (upRes) => {
+        if (route === "ssh-tunnel" && gen === tunnelGen && !tunnelVerified) {
+          tunnelVerified = true;
+          sshFails = 0;
+          sshPermanent = false;
+          sshLastError = "";
+        }
         res.writeHead(upRes.statusCode, { ...upRes.headers, "x-idun-route": route });
         upRes.pipe(res);
       },
     );
+    let clientGone = false;
     up.on("error", (e) => {
+      if (clientGone) return;
       log(`upstream error (${route}): ${e.message}`);
       directCache.checkedAt = 0;
-      if (!res.headersSent) {
-        res.writeHead(502, { "content-type": "text/plain" });
-        res.end(`idun-proxy upstream error (${route}): ${e.message}\n`);
-      } else {
-        res.destroy();
+      // After sleep/wake or a network switch the local tunnel port still accepts connections while
+      // the ssh transport is dead (up to ~90 s until ServerAlive notices). Restart it right away.
+      if (route === "ssh-tunnel" && gen === tunnelGen && tunnelBrokenGen !== gen) {
+        tunnelBrokenGen = gen;
+        stopSsh(`tunnel broken: ${e.code || e.message}`);
+        tunnelAgent = newTunnelAgent();
+        // A tunnel that never worked counts as a failed attempt, so a broken path cannot
+        // turn into one NTNU login per request.
+        if (!tunnelVerified) recordSshFailure(`tunnel opened but connecting to ${REMOTE_HOST} through it failed (${e.code || e.message})`);
       }
+      sendProxyError(res, 502, `upstream error (${route}): ${e.message}. Log: ${logFile}`);
     });
     res.on("close", () => {
-      if (!res.writableEnded) up.destroy();
+      if (!res.writableEnded) {
+        clientGone = true;
+        up.destroy();
+      }
     });
     req.pipe(up);
   });
@@ -300,6 +451,9 @@ async function serve({ keepAliveProxy = false } = {}) {
   server.requestTimeout = 0;
   server.headersTimeout = 0;
   server.listen(LOCAL_HTTP_PORT, "127.0.0.1", () => {
+    // Only after we own the port: a second instance that fails to bind must not kill the
+    // running instance's tunnel.
+    killOrphanSsh();
     fs.writeFileSync(pidFile, String(process.pid), { mode: 0o600 });
     log(`listening on 127.0.0.1:${LOCAL_HTTP_PORT}`);
   });
@@ -336,7 +490,12 @@ async function on() {
 
 function off() {
   const pid = readPid();
-  if (!pid) return console.log("IDUN proxy is not running.");
+  if (!pid) {
+    console.log("IDUN proxy is not running.");
+    const orphan = killOrphanSsh();
+    if (orphan) console.log(`Stopped a leftover SSH tunnel (pid ${orphan}).`);
+    return;
+  }
   try {
     if (process.platform === "win32") execFileSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" });
     else process.kill(pid, "SIGTERM");
@@ -380,6 +539,7 @@ async function status() {
   } else {
     console.log(`Route:       ${r.route}`);
     console.log(`Proxy API:   HTTP ${r.status}${process.env.IDUN_API_KEY ? "" : " (IDUN_API_KEY not set)"}`);
+    if (r.message?.startsWith("idun-proxy:")) console.log(`Detail:      ${r.message}`);
   }
 }
 
