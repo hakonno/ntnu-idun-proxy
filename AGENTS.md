@@ -27,17 +27,19 @@ Ask whether the user is a student or an employee: students use `login.stud.ntnu.
 ### 2. SSH access to NTNU (for off-campus use)
 - If `~/.ssh/id_ed25519_ntnu` does not exist, offer to generate it and guide the user to authorize it (requires their NTNU password once, typed by the user in their own terminal):
   - **macOS/Linux:** `ssh-copy-id -i ~/.ssh/id_ed25519_ntnu.pub <user>@<login-host>`
-  - **Windows (PowerShell):** `Get-Content $env:USERPROFILE\.ssh\id_ed25519_ntnu.pub | ssh <user>@<login-host> "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"`
+  - **Windows (PowerShell):** `Get-Content "$env:USERPROFILE\.ssh\id_ed25519_ntnu.pub" | ssh <user>@<login-host> "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"`
 - **Host alias:** If there is no `Host ntnu` block, add one (`Hostname <login-host>`, `User <user>`, `IdentityFile ~/.ssh/id_ed25519_ntnu`, `IdentitiesOnly yes`, `ServerAliveInterval 30`, `ServerAliveCountMax 3`, `ExitOnForwardFailure yes`). If `Host ntnu` already exists and works for NTNU login, reuse it. If it exists but is used for something else, do **not** edit it: add `Host ntnu-idun` instead and set `IDUN_SSH_HOST=ntnu-idun` wherever the proxy runs (shell profile and the always-on service).
 - Verify with `ssh -o BatchMode=yes <alias> echo OK`. *(If the user sets a passphrase on the key, remind them to load it into `ssh-agent` so `BatchMode=yes` works.)*
 - Do not retry failing logins in a loop: NTNU's login nodes penalise repeated failed logins from the same IP.
 
 ### 3. API key
 Ask if the user already has an IDUN API key.
-- **If not yet:** Remind them to read and follow NTNU's official guidelines at `https://www.hpc.ntnu.no/idun/documentation/` first, then give them `https://ai.hpc.ntnu.no/api-key` to request a key (it arrives by NTNU email after a while). Offer to finish setting up SSH and the proxy now so everything is ready once the email arrives.
-- **Once they have it:** Let the user store it themselves; never ask them to paste it in chat. Give them a command to run in their own terminal, for example (macOS/Linux, bash or zsh):
-  `( umask 077; mkdir -p ~/.local/share/opencode; printf 'IDUN API key: '; read -rs k; echo; printf '%s' "$k" > ~/.local/share/opencode/idun.key )`
-  Then point tools at that file: OpenCode `{file:~/.local/share/opencode/idun.key}`, and `IDUN_API_KEY_FILE=~/.local/share/opencode/idun.key` for `idun status` / `idun models`. An `IDUN_API_KEY` env var also works. *(macOS gotcha: GUI apps launched from Dock/Spotlight do not inherit `~/.zshrc`, so prefer the key file for OpenCode. The proxy itself forwards the client's `Authorization` header and needs no key.)*
+- **If not yet:** Remind them to read and follow NTNU's official guidelines at `https://www.hpc.ntnu.no/idun/documentation/ai-coding-assistant-and-large-language-models-llms-on-idun/` first, then give them `https://ai.hpc.ntnu.no/api-key` to request a key (it arrives by NTNU email after a while). Offer to finish setting up SSH and the proxy now so everything is ready once the email arrives.
+- **Once they have it:** Let the user store it themselves; never ask them to paste it in chat. Give them a command to run in their own terminal (input is hidden and stays out of shell history):
+  - **macOS/Linux (bash or zsh):** `( umask 077; mkdir -p ~/.local/share/opencode; printf 'IDUN API key: '; read -rs k; echo; printf '%s' "$k" > ~/.local/share/opencode/idun.key && chmod 600 ~/.local/share/opencode/idun.key )`
+  - **Windows (PowerShell):** `$s = Read-Host 'IDUN API key' -AsSecureString; $k = [Net.NetworkCredential]::new('', $s).Password; [Environment]::SetEnvironmentVariable('IDUN_API_KEY', $k, 'User'); $env:IDUN_API_KEY = $k; Remove-Variable s, k`
+
+  On macOS/Linux, point tools at that file: OpenCode `{file:~/.local/share/opencode/idun.key}`, and `IDUN_API_KEY_FILE=~/.local/share/opencode/idun.key` for `idun status` / `idun models`. An `IDUN_API_KEY` env var also works. *(macOS gotcha: GUI apps launched from Dock/Spotlight do not inherit `~/.zshrc`, so prefer the key file for OpenCode. The proxy itself forwards the client's `Authorization` header and needs no key.)*
 
 ### 4. Install `idun` command
 - **macOS/Linux:** Symlink `idun-proxy.mjs` to `~/.local/bin/idun` (`chmod +x`) and ensure `~/.local/bin` is in `PATH`. If an older `idun` exists, show what it points to and ask before replacing it.
@@ -50,7 +52,7 @@ Offer to run `idun-proxy.mjs proxy` automatically at login so `127.0.0.1:18443` 
 - **Windows:** Scheduled Task at logon (`schtasks` / Task Scheduler) running `node "<abs-path>\idun-proxy.mjs" proxy` hidden.
 
 ### 6. Configure client or use case
-Using the inventory, ask one concrete question: which installed tool(s) they want to wire IDUN into — or whether they only want the local proxy endpoint (`http://127.0.0.1:18443/v1`) for Python/scripts/prototypes. Always **merge** into existing configs in the format their installed versions understand (see step 0), never overwrite. `examples/opencode.json` is in the format both OpenCode 1.x and 2.x read. Read `docs/clients.md` for client-specific setup/gotchas, or `docs/use-cases.md` for Python/RAG/OCR/batch recipes and NTNU usage limits.
+Using the inventory, ask one concrete question: which installed tool(s) they want to wire IDUN into — or whether they only want the local proxy endpoint (`http://127.0.0.1:18443/v1`) for Python/scripts/prototypes. Always **merge** only the `idun` provider block into existing configs, in the format that file already uses (1.x `provider`/`npm`/`options` if any 1.x is installed or the file uses it; 2.x `providers`/`package`/`settings` only if the file already uses 2.x and only 2.x is installed). Never overwrite the file, and never change the user's existing `model` / `small_model` without asking. `examples/opencode.json` is in the 1.x format that both OpenCode 1.x and 2.x read. Read `docs/clients.md` for client-specific setup/gotchas, or `docs/use-cases.md` for Python/RAG/OCR/batch recipes and NTNU usage limits.
 
 ### 7. Verify
-Run `idun on` (or `idun status`) and confirm `Route: direct` (on campus) or `Route: ssh-tunnel` (off campus) with `Proxy API: OK`. If it shows `Detail:`, follow the hint there. Problems with this tool go to https://github.com/hakonno/ntnu-idun-proxy/issues (not NTNU HPC support).
+Run `idun on` (or `idun status`) and confirm `Route: direct` (on campus) or `Route: ssh-tunnel` (off campus) with `Proxy API: OK` (or `HTTP 401` while the user is still waiting for their API key). If it shows `Detail:`, follow the hint there. Problems with this tool go to https://github.com/hakonno/ntnu-idun-proxy/issues (not NTNU HPC support).

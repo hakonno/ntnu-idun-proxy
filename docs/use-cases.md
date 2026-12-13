@@ -6,7 +6,7 @@
 - **Stability:** NTNU notes that DEMO models can be updated or removed without notice. It is a shared university cluster, so plan for downtime and do not build production services on it (our advice, not an NTNU rule).
 - **Personal key:** Never share your key or commit it to git.
 - **Rate limit:** NTNU allows **10 parallel requests** per key, shared by everything using that key. Keep to **≤ 2 interactive agent sessions** at once, and **≤ 8 concurrent requests** in batch scripts with retry/backoff on HTTP 429/503.
-- **Data privacy:** Per [NTNU's IDUN LLM docs](https://www.hpc.ntnu.no/idun/documentation/ai-coding-assistant-and-large-language-models-llms-on-idun/), inference runs locally on IDUN and API calls are not stored; sensitive/personal data still requires approval under [NTNU's AI policy](https://i.ntnu.no/wiki/-/wiki/English/Use%20of%20ICT%20tools%20with%20generative%20artificial%20intelligence%20at%20NTNU%20-%20policy).
+- **Data privacy:** Per [NTNU's IDUN LLM docs](https://www.hpc.ntnu.no/idun/documentation/ai-coding-assistant-and-large-language-models-llms-on-idun/), inference runs locally on IDUN and API calls are not stored; personal or protected data (internal/yellow or confidential/red, e.g. unpublished research data or exam material) still requires approval under [NTNU's AI policy](https://i.ntnu.no/wiki/-/wiki/English/Use%20of%20ICT%20tools%20with%20generative%20artificial%20intelligence%20at%20NTNU%20-%20policy).
 
 ## Quick Recipes & Official References
 
