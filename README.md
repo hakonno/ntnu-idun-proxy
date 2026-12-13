@@ -1,10 +1,12 @@
 # ntnu-idun-proxy
 
+> **Unofficial** community tool (not affiliated with NTNU HPC).
+
 A tiny, zero-dependency Node.js smart proxy for the **NTNU IDUN LLM API** (`https://llm.hpc.ntnu.no/v1`) that works identically on **macOS, Windows, and Linux** — without needing NTNU VPN or `sudo`.
 
 - **On campus (eduroam / NTNU network):** Routes requests **directly** to `https://llm.hpc.ntnu.no` (no SSH tunnel).
 - **Off campus (home / café):** Automatically opens an on-demand SSH tunnel via `login.stud.ntnu.no` with TLS/SNI verification. With `idun on`, the proxy stops after 3 hours idle; with `idun proxy` (e.g. macOS LaunchAgent), only the SSH tunnel closes while the lightweight proxy keeps listening.
-- **One `baseURL` everywhere:** Point OpenCode, Cursor, Cline, Continue, or any OpenAI-compatible client to `http://127.0.0.1:18443/v1` (check available model IDs anytime via `GET /v1/models`).
+- **One `baseURL` everywhere:** Point OpenCode, Cline, Kilo Code, Roo Code, Continue, Zed, Aider, or any local OpenAI-compatible client to `http://127.0.0.1:18443/v1` (check available model IDs anytime via `GET /v1/models`).
 
 ## Set up with your AI agent
 
@@ -16,11 +18,19 @@ Paste this into your local AI coding agent:
 
 ## Quick manual setup
 
-1. **Requirements:** Node.js >= 18, `ssh`, and an NTNU IDUN API key from [ai.hpc.ntnu.no/api-key](https://ai.hpc.ntnu.no/api-key) *(please read and follow [NTNU's official IDUN / LLM API guidelines](https://www.hpc.ntnu.no/idun/documentation/) before requesting a key)*.
-2. **SSH key & alias** (for off-campus use):
+1. **Requirements:** Node.js >= 18, `ssh`, and an NTNU IDUN API key from [ai.hpc.ntnu.no/api-key](https://ai.hpc.ntnu.no/api-key) *(please read and follow [NTNU's official IDUN LLM API guidelines](https://www.hpc.ntnu.no/idun/documentation/ai-coding-assistant-and-large-language-models-llms-on-idun/) before requesting a key)*.
+2. **Clone this repository:**
+   ```bash
+   git clone https://github.com/hakonno/ntnu-idun-proxy.git
+   cd ntnu-idun-proxy
+   ```
+3. **SSH key & alias** (for off-campus use):
    ```bash
    ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_ntnu -C "ntnu-idun"
-   # macOS/Linux: ssh-copy-id -i ~/.ssh/id_ed25519_ntnu.pub <your-ntnu-username>@login.stud.ntnu.no
+   # macOS/Linux:
+   ssh-copy-id -i ~/.ssh/id_ed25519_ntnu.pub <your-ntnu-username>@login.stud.ntnu.no
+   # Windows (PowerShell):
+   Get-Content $env:USERPROFILE\.ssh\id_ed25519_ntnu.pub | ssh <your-ntnu-username>@login.stud.ntnu.no "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
    ```
    Add to `~/.ssh/config`:
    ```sshconfig
@@ -33,8 +43,10 @@ Paste this into your local AI coding agent:
        ServerAliveCountMax 3
        ExitOnForwardFailure yes
    ```
-3. **Export your key:** `export IDUN_API_KEY="sk-..."` (never commit it).
-4. **Run:**
+4. **Set your API key** (never commit it):
+   - **macOS/Linux:** `export IDUN_API_KEY="sk-..."`
+   - **Windows (PowerShell):** `[Environment]::SetEnvironmentVariable("IDUN_API_KEY", "sk-...", "User")`
+5. **Run:**
    ```bash
    node idun-proxy.mjs on      # start local smart proxy
    node idun-proxy.mjs status  # check route (direct vs ssh-tunnel) & API
@@ -50,11 +62,10 @@ Paste this into your local AI coding agent:
 
 | Tool | How to connect |
 | --- | --- |
-| **Cursor** | Settings → Models → Override OpenAI Base URL → `http://127.0.0.1:18443/v1` |
 | **VS Code Copilot Chat / Cline / Kilo Code / Roo Code** | Add custom OpenAI-compatible endpoint → Base URL `http://127.0.0.1:18443/v1` |
 | **OpenCode / T3 Code** | See [`examples/opencode.json`](examples/opencode.json) |
 | **Aider / Python / CLI** | `OPENAI_BASE_URL=http://127.0.0.1:18443/v1` + `OPENAI_API_KEY=$IDUN_API_KEY` |
-| **Continue / Zed / Hermes / other** | Add a custom OpenAI-compatible provider with `http://127.0.0.1:18443/v1` |
+| **Continue / Zed / Hermes / other local tools** | Add a custom OpenAI-compatible provider with `http://127.0.0.1:18443/v1` |
 
 ## Configuration (optional env vars)
 
@@ -68,6 +79,6 @@ Paste this into your local AI coding agent:
 
 - **Generate personal API key:** https://ai.hpc.ntnu.no/api-key *(store in `IDUN_API_KEY` env var or a `chmod 600` key file — never hardcode it in git-tracked config files)*
 - **Live cluster load & stats:** https://ai.hpc.ntnu.no/stats
-- **Official IDUN LLM API docs:** https://www.hpc.ntnu.no/idun/documentation/
+- **Official IDUN LLM API docs:** https://www.hpc.ntnu.no/idun/documentation/ai-coding-assistant-and-large-language-models-llms-on-idun/
 - **Web chat (Open WebUI):** https://chat.hpc.ntnu.no
 - **Data privacy:** Inference runs locally on NTNU's IDUN cluster (follow NTNU's guidelines for sensitive/confidential data).

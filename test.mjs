@@ -54,7 +54,7 @@ test("e2e lifecycle (on -> status -> off) in isolated HOME and port", () => {
     assert.match(offRes.stdout, /stopped/i);
 
     // 4. Safety check: stale PID belonging to another process is NOT killed
-    const pidFile = path.join(fakeHome, ".idun-tunnel", "pid");
+    const pidFile = path.join(fakeHome, ".idun-tunnel", `pid-${testPort}`);
     fs.writeFileSync(pidFile, String(process.pid));
     const staleOff = run(["off"], env);
     assert.equal(staleOff.status, 0);

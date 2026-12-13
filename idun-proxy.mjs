@@ -34,7 +34,7 @@ if (!Number.isFinite(IDLE_HOURS) || IDLE_HOURS <= 0) {
 }
 
 const stateDir = path.join(os.homedir(), ".idun-tunnel");
-const pidFile = path.join(stateDir, "pid");
+const pidFile = path.join(stateDir, `pid-${LOCAL_HTTP_PORT}`);
 const logFile = path.join(stateDir, "tunnel.log");
 fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
 
