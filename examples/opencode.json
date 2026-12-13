@@ -9,117 +9,308 @@
       "options": {
         "baseURL": "http://127.0.0.1:18443/v1",
         "apiKey": "{env:IDUN_API_KEY}",
-        "headerTimeout": 600000,
-        "chunkTimeout": 300000
+        "headerTimeout": 600000
       },
       "models": {
         "Inferact/GLM-5.3-NVFP4": {
           "name": "GLM 5.3 (IDUN)",
           "tool_call": true,
           "reasoning": true,
-          "limit": { "context": 400000, "output": 32000 }
+          "limit": {
+            "context": 400000,
+            "input": 400000,
+            "output": 32000
+          },
+          "modalities": {
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          }
         },
         "moonshotai/Kimi-K2.6": {
           "name": "Kimi K2.6 (IDUN)",
           "tool_call": true,
           "reasoning": true,
+          "limit": {
+            "context": 174762,
+            "input": 174762,
+            "output": 32000
+          },
           "attachment": true,
-          "limit": { "context": 174000, "output": 32000 }
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          }
         },
         "mistralai/Mistral-Medium-3.5-128B": {
           "name": "Mistral Medium 3.5 (IDUN)",
           "tool_call": true,
+          "limit": {
+            "context": 174762,
+            "input": 174762,
+            "output": 32000
+          },
           "attachment": true,
-          "limit": { "context": 174000, "output": 32000 }
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          }
         },
         "openai/gpt-oss-120b": {
           "name": "gpt-oss-120b (IDUN)",
           "tool_call": true,
           "reasoning": true,
-          "limit": { "context": 87000, "output": 32000 }
+          "limit": {
+            "context": 87380,
+            "input": 87380,
+            "output": 32000
+          },
+          "modalities": {
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          }
         },
         "deepseek-ai/DeepSeek-V4.1-Flash-1017": {
-          "name": "DeepSeek V4.1 Flash (IDUN)",
+          "name": "DeepSeek V4.1 Flash (IDUN, DEMO)",
           "tool_call": true,
           "reasoning": true,
+          "limit": {
+            "context": 699050,
+            "input": 699050,
+            "output": 64000
+          },
           "attachment": true,
-          "limit": { "context": 699050, "output": 64000 }
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          }
         },
         "zai-org/GLM-5.3-Flash": {
-          "name": "GLM 5.3 Flash (IDUN)",
+          "name": "GLM 5.3 Flash (IDUN, DEMO)",
           "tool_call": true,
           "reasoning": true,
+          "limit": {
+            "context": 699050,
+            "input": 699050,
+            "output": 64000
+          },
           "attachment": true,
-          "limit": { "context": 699050, "output": 64000 }
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          }
         },
         "NorwAI/NorwAI-Magistral-24B-reasoning": {
           "name": "NorwAI Magistral 24B (IDUN)",
           "tool_call": true,
           "reasoning": true,
-          "limit": { "context": 196608, "output": 32000 }
+          "limit": {
+            "context": 196608,
+            "input": 196608,
+            "output": 32000
+          },
+          "modalities": {
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          }
         },
         "NbAiLab/borealis-27b": {
           "name": "Borealis 27B (IDUN)",
           "tool_call": true,
-          "limit": { "context": 87380, "output": 32000 }
+          "limit": {
+            "context": 87380,
+            "input": 87380,
+            "output": 32000
+          },
+          "modalities": {
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          }
         },
         "norallm/normistral-11b-thinking": {
           "name": "NorMistral 11B Thinking (IDUN)",
           "tool_call": true,
           "reasoning": true,
-          "limit": { "context": 65536, "output": 32000 }
+          "limit": {
+            "context": 65536,
+            "input": 65536,
+            "output": 32000
+          },
+          "modalities": {
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          }
         },
         "Qwen/Qwen3.8-27B-FP8": {
           "name": "Qwen 3.8 27B (IDUN)",
           "tool_call": true,
           "reasoning": true,
+          "limit": {
+            "context": 174762,
+            "input": 174762,
+            "output": 32000
+          },
           "attachment": true,
-          "limit": { "context": 174762, "output": 32000 }
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          }
         },
         "Inferact/GLM-5.3-NVFP4-instant": {
           "name": "GLM 5.3 Instant (IDUN)",
           "tool_call": true,
-          "limit": { "context": 400000, "output": 32000 }
+          "limit": {
+            "context": 400000,
+            "input": 400000,
+            "output": 32000
+          },
+          "modalities": {
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          }
         },
         "moonshotai/Kimi-K2.6-instant": {
           "name": "Kimi K2.6 Instant (IDUN)",
           "tool_call": true,
+          "limit": {
+            "context": 174762,
+            "input": 174762,
+            "output": 32000
+          },
           "attachment": true,
-          "limit": { "context": 174762, "output": 32000 }
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          }
         },
         "mistralai/Mistral-Medium-3.5-128B-instant": {
           "name": "Mistral Medium 3.5 Instant (IDUN)",
           "tool_call": true,
+          "limit": {
+            "context": 174762,
+            "input": 174762,
+            "output": 32000
+          },
           "attachment": true,
-          "limit": { "context": 174762, "output": 32000 }
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          }
         },
         "Qwen/Qwen3.8-27B-FP8-instant": {
           "name": "Qwen 3.8 27B Instant (IDUN)",
           "tool_call": true,
+          "limit": {
+            "context": 174762,
+            "input": 174762,
+            "output": 32000
+          },
           "attachment": true,
-          "limit": { "context": 174762, "output": 32000 }
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          }
         },
         "deepseek-ai/DeepSeek-V4.1-Flash-1017-instant": {
-          "name": "DeepSeek V4.1 Flash Instant (IDUN)",
+          "name": "DeepSeek V4.1 Flash Instant (IDUN, DEMO)",
           "tool_call": true,
+          "limit": {
+            "context": 699050,
+            "input": 699050,
+            "output": 64000
+          },
           "attachment": true,
-          "limit": { "context": 699050, "output": 64000 }
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          }
         },
         "zai-org/GLM-5.3-Flash-instant": {
-          "name": "GLM 5.3 Flash Instant (IDUN)",
+          "name": "GLM 5.3 Flash Instant (IDUN, DEMO)",
           "tool_call": true,
+          "limit": {
+            "context": 699050,
+            "input": 699050,
+            "output": 64000
+          },
           "attachment": true,
-          "limit": { "context": 699050, "output": 64000 }
-        },
-        "zai-org/GLM-OCR": {
-          "name": "GLM OCR (IDUN)",
-          "attachment": true,
-          "limit": { "context": 32768, "output": 8192 }
-        },
-        "Cloudflare/clef-flash": {
-          "name": "Clef Flash (IDUN)",
-          "attachment": true,
-          "limit": { "context": 32768, "output": 8192 }
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          }
         }
       }
     }

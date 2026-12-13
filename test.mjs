@@ -105,7 +105,16 @@ if (mode === "denied") { process.stderr.write("user@login.stud.ntnu.no: Permissi
 if (mode === "timeout") { process.stderr.write("ssh: connect to host login.stud.ntnu.no port 22: Operation timed out\\n"); process.exit(255); }
 const port = Number(process.argv[process.argv.indexOf("-L") + 1].split(":")[1]);
 const held = [];
-const srv = net.createServer((c) => { if (mode === "dead") c.destroy(); else held.push(c); });
+const srv = mode === "echo"
+  ? require("https").createServer({ key: fs.readFileSync(process.env.FAKE_TLS_KEY), cert: fs.readFileSync(process.env.FAKE_TLS_CERT) }, (req, res) => {
+      const chunks = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        res.writeHead(200, { "content-type": "application/json", connection: "keep-alive, x-secret-hop", "x-secret-hop": "1" });
+        res.end(JSON.stringify({ method: req.method, url: req.url, headers: req.headers, body: Buffer.concat(chunks).toString("utf8") }));
+      });
+    })
+  : net.createServer((c) => { if (mode === "dead") c.destroy(); else held.push(c); });
 srv.on("error", () => process.exit(255));
 srv.listen(port, "127.0.0.1");
 `;
@@ -242,4 +251,81 @@ test("ssh left behind by a killed proxy is cleaned up by 'off'", posixOnly, asyn
   } finally {
     cleanup(f, child);
   }
+});
+
+// ---------- request rewriting (fake ssh serves a local TLS echo server as "IDUN") ----------
+const hasOpenssl = spawnSync("openssl", ["version"]).status === 0;
+const echoOnly = { skip: posixOnly.skip || (!hasOpenssl && "needs openssl to make a test certificate") };
+
+function echoEnv() {
+  const f = fakeSshEnv("echo");
+  const key = path.join(f.dir, "key.pem");
+  const cert = path.join(f.dir, "cert.pem");
+  const r = spawnSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=unreachable.invalid", "-keyout", key, "-out", cert], { stdio: "ignore" });
+  assert.equal(r.status, 0, "openssl made a test certificate");
+  Object.assign(f.env, { FAKE_TLS_KEY: key, FAKE_TLS_CERT: cert, NODE_TLS_REJECT_UNAUTHORIZED: "0" });
+  return f;
+}
+
+function send(port, { method = "POST", urlPath = "/v1/chat/completions", headers = {}, body } = {}) {
+  return new Promise((resolve) => {
+    const req = http.request({ host: "127.0.0.1", port: Number(port), method, path: urlPath, headers }, (res) => {
+      let data = "";
+      res.on("data", (c) => (data += c));
+      res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: data }));
+    });
+    req.on("error", (e) => resolve({ error: e.message }));
+    req.end(body);
+  });
+}
+
+test("proxy fixes requests for IDUN: empty tools, hop-by-hop headers, foreign Host", echoOnly, async () => {
+  const f = echoEnv();
+  let child;
+  try {
+    child = await startServe(f);
+    const json = { "content-type": "application/json" };
+
+    // 1. `tools: []` (with tool_choice) is removed; content-length matches the new body.
+    const withEmpty = JSON.stringify({ model: "m", messages: [{ role: "user", content: "hei" }], tools: [], tool_choice: "auto" });
+    let r = await send(f.port, { headers: json, body: withEmpty });
+    assert.equal(r.status, 200, r.body);
+    let echo = JSON.parse(r.body);
+    assert.deepEqual(JSON.parse(echo.body), { model: "m", messages: [{ role: "user", content: "hei" }] });
+    assert.equal(Number(echo.headers["content-length"]), Buffer.byteLength(echo.body));
+    assert.equal(echo.headers.host, "unreachable.invalid");
+
+    // 2. Non-empty tools and other endpoints pass through byte for byte.
+    const withTools = JSON.stringify({ model: "m", tools: [{ type: "function", function: { name: "f" } }] });
+    echo = JSON.parse((await send(f.port, { headers: json, body: withTools })).body);
+    assert.equal(echo.body, withTools);
+    const responsesBody = JSON.stringify({ model: "m", tools: [] });
+    echo = JSON.parse((await send(f.port, { urlPath: "/v1/responses", headers: json, body: responsesBody })).body);
+    assert.equal(echo.body, responsesBody);
+
+    // 3. Bodies above the rewrite limit are streamed unchanged.
+    const big = JSON.stringify({ model: "m", tools: [], pad: "x".repeat(5 * 1024 * 1024) });
+    echo = JSON.parse((await send(f.port, { headers: json, body: big })).body);
+    assert.equal(echo.body.length, big.length);
+
+    // 4. Hop-by-hop headers are not forwarded in either direction.
+    r = await send(f.port, { method: "GET", urlPath: "/v1/models", headers: { connection: "x-private", "x-private": "1", "proxy-authorization": "Basic abc" } });
+    echo = JSON.parse(r.body);
+    assert.equal(echo.headers["x-private"], undefined);
+    assert.equal(echo.headers["proxy-authorization"], undefined);
+    assert.equal(r.headers["x-secret-hop"], undefined);
+    assert.equal(r.headers["x-idun-route"], "ssh-tunnel");
+
+    // 5. Requests for another Host name (DNS rebinding from a web page) are refused.
+    r = await send(f.port, { method: "GET", urlPath: "/v1/models", headers: { host: "evil.example:18443" } });
+    assert.equal(r.status, 403);
+    assert.match(JSON.parse(r.body).error.message, /evil\.example/);
+  } finally {
+    cleanup(f, child);
+  }
+});
+
+test("--version prints the version", () => {
+  const r = spawnSync(process.execPath, [script, "--version"], { encoding: "utf8" });
+  assert.match(r.stdout, /^idun-proxy \d+\.\d+\.\d+/);
 });

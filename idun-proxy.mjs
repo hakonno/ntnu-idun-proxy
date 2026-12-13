@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 // Smart local proxy & on-demand SSH tunnel for the NTNU IDUN LLM API (https://llm.hpc.ntnu.no).
 //
-// Usage: node idun-proxy.mjs on | off | status | models | usage | stats | proxy
+// Usage: node idun-proxy.mjs on | off | status | models | usage | stats | proxy | --version
 //
 // Environment variables (optional):
 //   IDUN_SSH_HOST   SSH host alias in ~/.ssh/config (default: "ntnu")
 //   IDUN_LOCAL_PORT Local HTTP proxy port (default: 18443)
 //   IDUN_IDLE_HOURS Auto-close SSH tunnel after N hours idle (default: 3)
-//   IDUN_API_KEY    Used only by `status` to verify /v1/models authentication
+//   IDUN_API_KEY    Used only by `status`/`models` to verify /v1/models authentication
+//   IDUN_API_KEY_FILE  File holding the key (used when IDUN_API_KEY is unset)
+//
+// The proxy itself never adds a key: it forwards the client's Authorization header.
 
 import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -18,6 +21,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+const VERSION = "0.2.0";
 const SSH_HOST = process.env.IDUN_SSH_HOST || "ntnu";
 // IDUN_TEST_REMOTE_HOST is only for test.mjs (simulates being off campus); not a user setting.
 const REMOTE_HOST = process.env.IDUN_TEST_REMOTE_HOST || "llm.hpc.ntnu.no";
@@ -41,7 +45,98 @@ const sshPidFile = path.join(stateDir, `sshpid-${LOCAL_HTTP_PORT}`);
 const logFile = path.join(stateDir, "tunnel.log");
 fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
 
-const log = (msg) => fs.appendFileSync(logFile, `${new Date().toISOString()} ${msg}\n`, { mode: 0o600 });
+const LOG_MAX_BYTES = 1024 * 1024;
+function log(msg) {
+  try {
+    if (fs.statSync(logFile).size > LOG_MAX_BYTES) fs.renameSync(logFile, `${logFile}.1`);
+  } catch {}
+  fs.appendFileSync(logFile, `${new Date().toISOString()} ${msg}\n`, { mode: 0o600 });
+}
+
+function apiKey() {
+  if (process.env.IDUN_API_KEY) return process.env.IDUN_API_KEY.trim();
+  const file = process.env.IDUN_API_KEY_FILE;
+  if (!file) return "";
+  try {
+    return fs.readFileSync(file.replace(/^~(?=$|[\\/])/, os.homedir()), "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+const keyHint = () => (process.env.IDUN_API_KEY_FILE ? "IDUN_API_KEY / IDUN_API_KEY_FILE not readable" : "IDUN_API_KEY not set");
+
+// Hop-by-hop headers describe one connection, not the message: never forward them (RFC 9110 7.6.1).
+const HOP_BY_HOP = new Set(["connection", "keep-alive", "proxy-connection", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade"]);
+function endToEnd(headers) {
+  const drop = new Set(HOP_BY_HOP);
+  for (const t of String(headers.connection || "").split(",")) drop.add(t.trim().toLowerCase());
+  const out = {};
+  for (const [k, v] of Object.entries(headers)) if (!drop.has(k.toLowerCase())) out[k] = v;
+  return out;
+}
+
+// Only answer requests addressed to this machine, so a web page cannot reach the proxy through
+// DNS rebinding (http://evil.example resolving to 127.0.0.1).
+function isLocalHost(hostHeader) {
+  if (!hostHeader) return true; // HTTP/1.0 clients may omit Host
+  const name = hostHeader.replace(/:\d+$/, "").toLowerCase();
+  return name === "127.0.0.1" || name === "localhost" || name === "[::1]";
+}
+
+// IDUN's LiteLLM gateway rejects `"tools": []` on /v1/chat/completions with HTTP 400 (some agents
+// send it when every tool is disabled). Dropping the empty list (and the tool options that are
+// meaningless without tools) gives the same meaning and a working request.
+const MAX_REWRITE_BYTES = 4 * 1024 * 1024;
+function wantsBodyRewrite(req) {
+  return (
+    req.method === "POST" &&
+    /^\/v1\/chat\/completions\/?(\?|$)/.test(req.url) &&
+    /json/i.test(req.headers["content-type"] || "") &&
+    !req.headers["content-encoding"] &&
+    !(Number(req.headers["content-length"]) > MAX_REWRITE_BYTES)
+  );
+}
+function stripEmptyTools(buf) {
+  let body;
+  try {
+    body = JSON.parse(buf.toString("utf8"));
+  } catch {
+    return null;
+  }
+  if (!body || !Array.isArray(body.tools) || body.tools.length !== 0) return null;
+  delete body.tools;
+  delete body.tool_choice;
+  delete body.parallel_tool_calls;
+  return Buffer.from(JSON.stringify(body));
+}
+// Resolves with the chunks read; `complete` is false when the body is larger than `limit`
+// (the stream is then paused and the rest must be piped after the chunks).
+function readBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    const detach = () => req.off("data", onData).off("end", onEnd).off("error", onError).off("close", onClose);
+    const done = (complete) => {
+      detach();
+      resolve({ chunks, complete });
+    };
+    const onData = (c) => {
+      chunks.push(c);
+      size += c.length;
+      if (size > limit) {
+        req.pause();
+        done(false);
+      }
+    };
+    const onEnd = () => done(true);
+    const onError = (e) => {
+      detach();
+      reject(e);
+    };
+    const onClose = () => onError(new Error("client closed the request"));
+    req.on("data", onData).on("end", onEnd).on("error", onError).on("close", onClose);
+  });
+}
 
 // SSH failures that retrying cannot fix: wait long so we never hammer NTNU's shared login nodes
 // (OpenSSH there penalises repeated failed logins per source IP).
@@ -140,7 +235,7 @@ async function waitForPort(port, ms, shouldAbort = () => false) {
 
 function checkDirectApi(timeoutMs = 3500) {
   return new Promise((resolve) => {
-    const key = process.env.IDUN_API_KEY;
+    const key = apiKey();
     const req = https.get(
       {
         host: REMOTE_HOST,
@@ -167,7 +262,7 @@ function checkDirectApi(timeoutMs = 3500) {
 // Longer than the 20 s the proxy may spend opening an SSH tunnel on the first request.
 function checkLocalApi(timeoutMs = 25000) {
   return new Promise((resolve) => {
-    const key = process.env.IDUN_API_KEY;
+    const key = apiKey();
     const req = http.get(
       {
         host: "127.0.0.1",
@@ -368,8 +463,30 @@ async function serve({ keepAliveProxy = false } = {}) {
 
   const directAgent = new https.Agent({ keepAlive: true });
 
+  let loggedToolsRewrite = false;
   const server = http.createServer(async (req, res) => {
+    if (!isLocalHost(req.headers.host)) {
+      sendProxyError(res, 403, `refusing request for Host '${req.headers.host}' (only localhost is served)`);
+      return;
+    }
     lastUse = Date.now();
+    // Read small JSON chat bodies first (the client is local, so this is fast) to fix `tools: []`.
+    let body = null;
+    if (wantsBodyRewrite(req)) {
+      try {
+        body = await readBody(req, MAX_REWRITE_BYTES);
+      } catch {
+        return; // client went away
+      }
+      if (body.complete) {
+        const fixed = stripEmptyTools(Buffer.concat(body.chunks));
+        if (fixed) {
+          body.chunks = [fixed];
+          if (!loggedToolsRewrite) log('removed empty "tools" array from a chat request (IDUN returns 400 for it)');
+          loggedToolsRewrite = true;
+        }
+      }
+    }
     const useDirect = await isDirectReachable();
     let targetHost = REMOTE_HOST;
     let targetPort = 443;
@@ -400,7 +517,9 @@ async function serve({ keepAliveProxy = false } = {}) {
       gen = tunnelGen;
     }
 
-    const headers = { ...req.headers, host: REMOTE_HOST };
+    const headers = { ...endToEnd(req.headers), host: REMOTE_HOST };
+    if (body?.complete) headers["content-length"] = String(body.chunks.reduce((n, c) => n + c.length, 0));
+    else if (req.headers["transfer-encoding"]) headers["transfer-encoding"] = "chunked";
     const up = https.request(
       {
         host: targetHost,
@@ -418,7 +537,7 @@ async function serve({ keepAliveProxy = false } = {}) {
           sshPermanent = false;
           sshLastError = "";
         }
-        res.writeHead(upRes.statusCode, { ...upRes.headers, "x-idun-route": route });
+        res.writeHead(upRes.statusCode, { ...endToEnd(upRes.headers), "x-idun-route": route });
         upRes.pipe(res);
       },
     );
@@ -445,7 +564,9 @@ async function serve({ keepAliveProxy = false } = {}) {
         up.destroy();
       }
     });
-    req.pipe(up);
+    if (body) for (const c of body.chunks) up.write(c);
+    if (body?.complete) up.end();
+    else req.pipe(up);
   });
 
   server.requestTimeout = 0;
@@ -478,7 +599,7 @@ async function on() {
   });
   child.unref();
   process.stdout.write("Starting IDUN smart proxy ... ");
-  const ok = await waitForPort(LOCAL_HTTP_PORT, 5000);
+  const ok = await waitForPort(LOCAL_HTTP_PORT, 15000);
   if (!ok) {
     console.log(`failed. See ${logFile}`);
     process.exitCode = 1;
@@ -515,7 +636,7 @@ async function status() {
       console.log(`Direct API:  OK (${d.models} models, on NTNU network/VPN)`);
       console.log(`Tip:         Run 'idun on' so local tools can connect on 127.0.0.1:${LOCAL_HTTP_PORT}.`);
     } else if (d.status) {
-      console.log(`Direct API:  reachable (HTTP ${d.status}${process.env.IDUN_API_KEY ? "" : ", IDUN_API_KEY not set"})`);
+      console.log(`Direct API:  reachable (HTTP ${d.status}${apiKey() ? "" : `, ${keyHint()}`})`);
     } else {
       console.log(`Direct API:  unreachable (${d.error})`);
       console.log("Tip:         Run 'idun on' to connect via SSH tunnel.");
@@ -538,7 +659,7 @@ async function status() {
     console.log(`Proxy API:   OK (${r.models} models)`);
   } else {
     console.log(`Route:       ${r.route}`);
-    console.log(`Proxy API:   HTTP ${r.status}${process.env.IDUN_API_KEY ? "" : " (IDUN_API_KEY not set)"}`);
+    console.log(`Proxy API:   HTTP ${r.status}${apiKey() ? "" : ` (${keyHint()})`}`);
     if (r.message?.startsWith("idun-proxy:")) console.log(`Detail:      ${r.message}`);
   }
 }
@@ -551,9 +672,9 @@ function openUrl(url) {
 }
 
 async function listModels() {
-  const key = process.env.IDUN_API_KEY;
+  const key = apiKey();
   if (!key) {
-    console.error("IDUN_API_KEY is not set in this shell.");
+    console.error("IDUN_API_KEY is not set in this shell (or set IDUN_API_KEY_FILE to a key file).");
     process.exit(1);
   }
   const pid = readPid();
@@ -593,7 +714,8 @@ async function listModels() {
 }
 
 const cmd = process.argv[2] || "status";
-if (cmd === "serve") serve({ keepAliveProxy: false });
+if (cmd === "--version" || cmd === "-v" || cmd === "version") console.log(`idun-proxy ${VERSION}`);
+else if (cmd === "serve") serve({ keepAliveProxy: false });
 else if (cmd === "proxy") serve({ keepAliveProxy: true });
 else if (cmd === "on") on();
 else if (cmd === "off") off();
@@ -601,4 +723,4 @@ else if (cmd === "status") status();
 else if (cmd === "models") listModels();
 else if (cmd === "usage" || cmd === "dashboard") openUrl("https://ai.hpc.ntnu.no/api-key/dashboard");
 else if (cmd === "stats") openUrl("https://ai.hpc.ntnu.no/stats");
-else console.log("Usage: idun on | off | status | models | usage | stats | proxy");
+else console.log("Usage: idun on | off | status | models | usage | stats | proxy | --version");

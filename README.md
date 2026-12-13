@@ -93,6 +93,9 @@ Paste this into your local AI coding agent:
 | `IDUN_SSH_HOST` | `ntnu` | SSH host alias in `~/.ssh/config` |
 | `IDUN_LOCAL_PORT` | `18443` | Local HTTP proxy port (`SSH_PORT` uses `+1`) |
 | `IDUN_IDLE_HOURS` | `3` | Auto-close SSH tunnel after N idle hours |
+| `IDUN_API_KEY_FILE` | — | Key file read by `status` / `models` when `IDUN_API_KEY` is unset (the proxy itself only forwards your client's key) |
+
+The proxy removes an empty `"tools": []` from `/v1/chat/completions` requests, because IDUN's gateway rejects it with HTTP 400. It only serves requests addressed to `127.0.0.1` / `localhost`.
 
 ## Links & Official NTNU HPC Resources
 
