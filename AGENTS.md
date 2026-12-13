@@ -16,7 +16,7 @@ Instructions for AI coding agents helping a user set up `ntnu-idun-proxy`.
      - **Windows (PowerShell):** `Get-Content $env:USERPROFILE\.ssh\id_ed25519_ntnu.pub | ssh <user>@login.stud.ntnu.no "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"`
    - Add a `Host ntnu` block to `~/.ssh/config` (`Hostname login.stud.ntnu.no`, `IdentitiesOnly yes`, `ExitOnForwardFailure yes`) and verify with `ssh -o BatchMode=yes ntnu echo OK`.
 3. **API key:** Ask if the user already has an IDUN API key.
-   - **If not yet:** Give them `https://ai.hpc.ntnu.no/api-key` to request one (note that it arrives by NTNU email after a while), and offer to finish setting up SSH and the proxy now so everything is ready once the email arrives.
+   - **If not yet:** Remind them to read and follow NTNU's official guidelines at `https://www.hpc.ntnu.no/idun/documentation/` first, then give them `https://ai.hpc.ntnu.no/api-key` to request a key (note that it arrives by NTNU email after a while). Offer to finish setting up SSH and the proxy now so everything is ready once the email arrives.
    - **Once they have it:** Guide them to store it safely in `IDUN_API_KEY` (shell profile / OS env var) or a `chmod 600` key file — never in git. *(macOS gotcha: GUI apps launched from Dock/Spotlight do not inherit `~/.zshrc`; for OpenCode on macOS, `{file:~/.local/share/opencode/idun.key}` with `chmod 600` avoids missing-env issues. The proxy itself forwards the client's `Authorization` header and does not need `IDUN_API_KEY`.)*
 4. **Install `idun` command:**
    - **macOS/Linux:** Symlink `idun-proxy.mjs` to `~/.local/bin/idun` (`chmod +x`) and ensure `~/.local/bin` is in `PATH`.
