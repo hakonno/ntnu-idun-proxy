@@ -312,6 +312,34 @@ function cleanup(f, child) {
   fs.rmSync(f.dir, { recursive: true, force: true });
 }
 
+test("a proxy started through the idun link is recognised by status and off", posixOnly, async () => {
+  const f = fakeSshEnv("echo");
+  // The README setup links ~/.local/bin/idun to the script; a service may run `idun proxy`.
+  const link = path.join(f.dir, "bin", "idun");
+  fs.symlinkSync(script, link);
+  const svc = spawn(link, ["proxy"], { env: f.env, stdio: "ignore" });
+  try {
+    const pidFile = path.join(f.dir, ".idun-tunnel", `pid-${f.port}`);
+    for (let i = 0; i < 50; i++) {
+      try { if (Number(fs.readFileSync(pidFile, "utf8").trim()) === svc.pid) break; } catch {}
+      await sleep(100);
+    }
+    const st = spawnSync(process.execPath, [script, "status"], { encoding: "utf8", env: f.env });
+    assert.match(st.stdout, new RegExp(`IDUN proxy:\\s+on \\(pid ${svc.pid},`), st.stdout);
+    // Async, so this test process can reap its stopped child (a zombie still answers kill(pid, 0)).
+    const offOut = await new Promise((r) => {
+      const p = spawn(process.execPath, [script, "off"], { env: f.env });
+      let out = "";
+      p.stdout.on("data", (d) => (out += d));
+      p.on("close", () => r(out));
+    });
+    assert.match(offOut, /stopped/i);
+    assert.equal(alive(svc.pid), false);
+  } finally {
+    cleanup(f, svc);
+  }
+});
+
 test("SSH auth failure: one login attempt, then 503 + Retry-After instead of a retry storm", posixOnly, async () => {
   const f = fakeSshEnv("denied");
   let child;

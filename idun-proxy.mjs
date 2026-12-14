@@ -184,7 +184,21 @@ function commandLine(pid) {
   }
 }
 
-const isOurProcess = (pid) => commandLine(pid).includes("idun-proxy.mjs");
+// Our process runs idun-proxy.mjs, either by name or through a link to it such as
+// ~/.local/bin/idun (the command line then shows the link, not the file).
+function isOurProcess(pid) {
+  const cmd = commandLine(pid);
+  if (cmd.includes("idun-proxy.mjs")) return true;
+  return cmd.split(/\s+/).some((arg) => {
+    const p = arg.replace(/^["']|["']$/g, "");
+    if (!path.isAbsolute(p)) return false;
+    try {
+      return path.basename(fs.realpathSync(p)) === "idun-proxy.mjs";
+    } catch {
+      return false;
+    }
+  });
+}
 
 function isOurSsh(pid) {
   const cmd = commandLine(pid);
