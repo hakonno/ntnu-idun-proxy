@@ -917,9 +917,10 @@ function runMode(pid) {
 }
 
 function restartHint(pid) {
-  return runMode(pid) === "proxy"
-    ? "Restart it through the service that runs it (see README, Updating)."
-    : "Run 'idun restart'.";
+  const mode = runMode(pid);
+  if (mode === "serve") return "Run 'idun restart'.";
+  if (mode === "proxy") return "Restart it through the service that runs it (see README, Updating).";
+  return "Restart it the way it was started (see README, Updating).";
 }
 
 async function status() {
