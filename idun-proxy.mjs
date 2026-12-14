@@ -722,8 +722,7 @@ async function serve({ keepAliveProxy = false } = {}) {
   server.listen(LOCAL_HTTP_PORT, "127.0.0.1", () => {
     // Only after we own the port: a second instance that fails to bind must not kill the
     // running instance's tunnel.
-    killOrphanSsh();
-    fs.writeFileSync(pidFile, String(process.pid), { mode: 0o600 });
+    // Run info first, then the pid file: a client that sees our pid can also read our run info.
     if (ownSha256) {
       const info = {
         pid: process.pid,
@@ -742,6 +741,9 @@ async function serve({ keepAliveProxy = false } = {}) {
         try { fs.unlinkSync(tmp); } catch {}
       }
     }
+    fs.writeFileSync(pidFile, String(process.pid), { mode: 0o600 });
+    // After the pid file: on Windows this can take a second or more (PowerShell)
+    killOrphanSsh();
     log(`listening on 127.0.0.1:${LOCAL_HTTP_PORT}`);
   });
   server.on("error", (e) => {
@@ -765,7 +767,13 @@ async function on() {
 // (not some other program that took the port meanwhile).
 async function startVerified(oldPid = null) {
   if (!(await startDetached())) return false;
-  const pid = readPid();
+  // The port accepts connections a moment before the new process has written its pid file.
+  let pid = null;
+  for (let i = 0; i < 30; i++) {
+    pid = readPid();
+    if (pid && pid !== oldPid) break;
+    await sleep(100);
+  }
   if (!pid || pid === oldPid) {
     console.log(`Failed: no new IDUN proxy owns 127.0.0.1:${LOCAL_HTTP_PORT}. See ${logFile}`);
     process.exitCode = 1;
@@ -855,6 +863,8 @@ async function stopProxy(pid) {
     if (gone) killOrphanSsh(); // SIGKILL skips the proxy's own cleanup of its ssh child
   }
   if (!gone) return { ok: false, message: `could not stop the IDUN proxy (pid ${pid})` };
+  // taskkill /T ends the ssh child with the proxy but leaves its pid file behind
+  if (process.platform === "win32") killOrphanSsh();
   // taskkill /F and SIGKILL skip the proxy's own cleanup of its state files
   removeIfOwnedBy(pidFile, pid);
   if (readRunInfo(pid)) {
