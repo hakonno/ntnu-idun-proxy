@@ -271,18 +271,23 @@ function fakeSshEnv(mode) {
   };
 }
 
+// Starts the proxy and waits until *this* child owns the port (its pid file holds child.pid).
+// Ports are random, so another process may already hold one: then pick a new pair and retry,
+// instead of talking to a foreign listener.
 async function startServe(f) {
-  const child = spawn(process.execPath, [script, "serve"], { env: f.env, stdio: "ignore" });
-  for (let i = 0; i < 50; i++) {
-    const up = await new Promise((r) => {
-      const s = net.connect({ host: "127.0.0.1", port: Number(f.port) });
-      s.once("connect", () => { s.destroy(); r(true); });
-      s.once("error", () => r(false));
-    });
-    if (up) return child;
-    await sleep(100);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const child = spawn(process.execPath, [script, "serve"], { env: f.env, stdio: "ignore" });
+    const pidFile = path.join(f.dir, ".idun-tunnel", `pid-${f.port}`);
+    for (let i = 0; i < 50 && child.exitCode === null; i++) {
+      try {
+        if (Number(fs.readFileSync(pidFile, "utf8").trim()) === child.pid) return child;
+      } catch {}
+      await sleep(100);
+    }
+    child.kill("SIGKILL");
+    f.port = String(29000 + Math.floor(Math.random() * 900) * 2);
+    f.env.IDUN_LOCAL_PORT = f.port;
   }
-  child.kill("SIGKILL");
   throw new Error("proxy did not start");
 }
 
