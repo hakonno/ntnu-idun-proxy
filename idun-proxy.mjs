@@ -325,13 +325,14 @@ async function waitForPort(port, ms, shouldAbort = () => false) {
   return false;
 }
 
-function checkDirectApi(timeoutMs = 3500) {
+// GET /v1/models directly from IDUN or through the local proxy. Never throws; ids is null when
+// the body is not a model list.
+function fetchModels({ local, timeoutMs, key = apiKey() }) {
   return new Promise((resolve) => {
-    const key = apiKey();
-    const req = https.get(
+    const req = (local ? http : https).get(
       {
-        host: REMOTE_HOST,
-        port: 443,
+        host: local ? "127.0.0.1" : REMOTE_HOST,
+        port: local ? LOCAL_HTTP_PORT : 443,
         path: "/v1/models",
         timeout: timeoutMs,
         headers: key ? { Authorization: `Bearer ${key}` } : {},
@@ -340,44 +341,14 @@ function checkDirectApi(timeoutMs = 3500) {
         let body = "";
         res.on("data", (c) => (body += c));
         res.on("end", () => {
-          let n = null;
-          try { n = JSON.parse(body).data?.length ?? null; } catch {}
-          resolve({ status: res.statusCode, models: n });
-        });
-      },
-    );
-    req.on("timeout", () => req.destroy(new Error("timeout")));
-    req.on("error", (e) => resolve({ error: e.message }));
-  });
-}
-
-// Longer than the 20 s the proxy may spend opening an SSH tunnel on the first request.
-function checkLocalApi(timeoutMs = 25000) {
-  return new Promise((resolve) => {
-    const key = apiKey();
-    const req = http.get(
-      {
-        host: "127.0.0.1",
-        port: LOCAL_HTTP_PORT,
-        path: "/v1/models",
-        timeout: timeoutMs,
-        headers: key ? { Authorization: `Bearer ${key}` } : {},
-      },
-      (res) => {
-        let body = "";
-        res.on("data", (c) => (body += c));
-        res.on("end", () => {
-          let n = null;
-          let message = null;
-          try {
-            const j = JSON.parse(body);
-            n = j.data?.length ?? null;
-            message = j.error?.message ?? null;
-          } catch {}
+          let j = null;
+          try { j = JSON.parse(body); } catch {}
+          const ids = Array.isArray(j?.data) ? j.data.map((m) => m?.id).filter((id) => typeof id === "string") : null;
           resolve({
             status: res.statusCode,
-            models: n,
-            message,
+            ids,
+            models: ids?.length ?? null,
+            message: j?.error?.message ?? null,
             route: res.headers["x-idun-route"] || "unknown",
           });
         });
@@ -387,6 +358,9 @@ function checkLocalApi(timeoutMs = 25000) {
     req.on("error", (e) => resolve({ error: e.message }));
   });
 }
+
+// Through the proxy: longer than the 20 s it may spend opening an SSH tunnel on the first request.
+const LOCAL_API_TIMEOUT_MS = 25_000;
 
 // ---------- smart proxy server ----------
 async function serve({ keepAliveProxy = false } = {}) {
@@ -928,7 +902,7 @@ async function status() {
   const listening = await portOpen(LOCAL_HTTP_PORT, "127.0.0.1", 500);
 
   if (!listening) {
-    const d = await checkDirectApi();
+    const d = await fetchModels({ local: false, timeoutMs: 3500 });
     console.log("IDUN proxy:  off");
     if (d.status === 200) {
       console.log(`Direct API:  OK (${d.models} models, on NTNU network/VPN)`);
@@ -964,7 +938,7 @@ async function status() {
       `Code:        unknown (cannot verify which code the running process runs, e.g. it was started by an older version). ${restartHint(pid)}`,
     );
   }
-  const r = await checkLocalApi();
+  const r = await fetchModels({ local: true, timeoutMs: LOCAL_API_TIMEOUT_MS });
   if (r.error) {
     console.log(`Proxy API:   failed (${r.error})`);
   } else if (r.status === 200) {
@@ -993,35 +967,16 @@ async function listModels() {
   const pid = readPid();
   const listening = pid && (await portOpen(LOCAL_HTTP_PORT, "127.0.0.1", 500));
   const useLocal = Boolean(listening);
-  const res = await new Promise((resolve) => {
-    const mod = useLocal ? http : https;
-    const req = mod.get(
-      {
-        host: useLocal ? "127.0.0.1" : REMOTE_HOST,
-        port: useLocal ? LOCAL_HTTP_PORT : 443,
-        path: "/v1/models",
-        timeout: 10000,
-        headers: { Authorization: `Bearer ${key}` },
-      },
-      (r) => {
-        let body = "";
-        r.on("data", (c) => (body += c));
-        r.on("end", () => resolve({ status: r.statusCode, body }));
-      },
-    );
-    req.on("timeout", () => req.destroy(new Error("timeout")));
-    req.on("error", (e) => resolve({ error: e.message }));
-  });
+  const res = await fetchModels({ local: useLocal, key, timeoutMs: useLocal ? LOCAL_API_TIMEOUT_MS : 10_000 });
   if (res.error) {
     console.error(`Failed to fetch models: ${res.error}. Try running 'idun on' first.`);
     process.exit(1);
   }
-  if (res.status !== 200) {
-    console.error(`API returned HTTP ${res.status}`);
+  if (res.status !== 200 || !res.ids) {
+    console.error(res.status !== 200 ? `API returned HTTP ${res.status}` : "API returned no model list");
     process.exit(1);
   }
-  const data = JSON.parse(res.body).data || [];
-  const ids = data.map((m) => m.id).sort();
+  const ids = [...res.ids].sort();
   console.log(`Available IDUN models (${ids.length}):`);
   for (const id of ids) console.log(`  ${id}`);
 }
