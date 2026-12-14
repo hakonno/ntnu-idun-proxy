@@ -8,11 +8,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const script = path.join(path.dirname(fileURLToPath(import.meta.url)), "idun-proxy.mjs");
+// The developer's real key must never reach a test proxy: start from an environment without it.
+const baseEnv = { ...process.env, IDUN_API_KEY: "", IDUN_API_KEY_FILE: "" };
 
 function run(args, extraEnv = {}) {
   return spawnSync(process.execPath, [script, ...args], {
     encoding: "utf8",
-    env: { ...process.env, ...extraEnv },
+    env: { ...baseEnv, ...extraEnv },
     timeout: 15000,
   });
 }
@@ -81,7 +83,7 @@ test("status reports whether the running code matches the file on disk", () => {
   fs.copyFileSync(script, copy);
   const testPort = String(29440 + Math.floor(Math.random() * 1000));
   const env = {
-    ...process.env,
+    ...baseEnv,
     HOME: fakeHome,
     USERPROFILE: fakeHome,
     IDUN_LOCAL_PORT: testPort,
@@ -138,7 +140,7 @@ test("restart leaves an always-on (service) proxy alone and explains what to do"
   const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "idun-proxy-svc-"));
   const testPort = String(30440 + Math.floor(Math.random() * 1000));
   const env = {
-    ...process.env,
+    ...baseEnv,
     HOME: fakeHome,
     USERPROFILE: fakeHome,
     IDUN_LOCAL_PORT: testPort,
@@ -256,7 +258,7 @@ function fakeSshEnv(mode) {
     port,
     spawns: () => fs.readFileSync(path.join(dir, "ssh.log"), "utf8").split("\n").filter(Boolean).map(Number),
     env: {
-      ...process.env,
+      ...baseEnv,
       HOME: dir,
       USERPROFILE: dir,
       PATH: `${bin}${path.delimiter}${process.env.PATH}`,
