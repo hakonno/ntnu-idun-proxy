@@ -212,6 +212,8 @@ const mode = fs.readFileSync(process.env.FAKE_SSH_MODE_FILE, "utf8").trim();
 if (mode === "denied") { process.stderr.write("user@login.stud.ntnu.no: Permission denied (publickey).\\n"); process.exit(255); }
 if (mode === "toomany") { process.stderr.write("Received disconnect from 129.241.0.1 port 22:2: Too many authentication failures\\nDisconnected from authenticating user u 129.241.0.1 port 22\\n"); process.exit(255); }
 if (mode === "timeout") { process.stderr.write("ssh: connect to host login.stud.ntnu.no port 22: Operation timed out\\n"); process.exit(255); }
+// "hangerror": Windows OpenSSH spawned by Node prints a fatal error but does not exit.
+if (mode === "hangerror") { process.stderr.write("ssh: Could not resolve hostname fake-ntnu: No such host is known.\\r\\n"); setInterval(() => {}, 1000); return; }
 const port = Number(process.argv[process.argv.indexOf("-L") + 1].split(":")[1]);
 const held = [];
 const srv = mode === "echo" || mode === "vanish"
@@ -333,6 +335,24 @@ test("transient SSH failure: short exponential backoff", posixOnly, async () => 
     assert.equal(f.spawns().length, 1);
     assert.equal(second.status, 503);
     assert.ok(Number(first.headers["retry-after"]) <= 5);
+  } finally {
+    cleanup(f, child);
+  }
+});
+
+test("ssh that prints a fatal error but keeps running fails fast and is stopped", posixOnly, async () => {
+  const f = fakeSshEnv("hangerror");
+  let child;
+  try {
+    child = await startServe(f);
+    const t = Date.now();
+    const first = await get(f.port);
+    assert.equal(first.status, 503, first.body);
+    assert.ok(Date.now() - t < 5000, `took ${Date.now() - t} ms; the proxy waited for the port instead of the error`);
+    assert.match(first.body, /Could not resolve hostname/);
+    const [sshPid] = f.spawns();
+    await sleep(300);
+    assert.equal(alive(sshPid), false, "the hung ssh must be stopped");
   } finally {
     cleanup(f, child);
   }

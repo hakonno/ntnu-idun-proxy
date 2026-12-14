@@ -152,6 +152,10 @@ function readBody(req, limit) {
 const PERMANENT_SSH_ERROR =
   /Permission denied|Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|Bad configuration option|Too many authentication failures|no such identity/i;
 const PERMANENT_BLOCK_MS = 15 * 60_000;
+// Lines after which ssh will never open the tunnel. OpenSSH prefixes its fatal errors with "ssh: ".
+// Watching for them matters on Windows, where ssh started by Node prints the error but does not
+// exit, so waiting for the process to end would hold every request for the full 20 s.
+const FATAL_SSH_LINE = /^ssh: |Could not request local forwarding|^Connection closed by|^kex_exchange_identification/m;
 const BACKOFF_BASE_MS = 5_000;
 const BACKOFF_MAX_MS = 300_000;
 
@@ -501,6 +505,7 @@ async function serve({ keepAliveProxy = false } = {}) {
         if (!text) return;
         log(`ssh: ${text}`);
         stderrTail = (stderrTail + d.toString()).slice(-4096); // raw, so a line split across chunks stays whole
+        if (FATAL_SSH_LINE.test(stderrTail) || PERMANENT_SSH_ERROR.test(stderrTail)) aborted = true;
       });
       // "close" (not "exit"): it fires only after all stderr output has been read.
       proc.on("close", () => {
