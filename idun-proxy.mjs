@@ -149,13 +149,17 @@ function readBody(req, limit) {
 
 // SSH failures that retrying cannot fix: wait long so we never hammer NTNU's shared login nodes
 // (OpenSSH there penalises repeated failed logins per source IP).
+// Only messages after which ssh gives up: they also stop the tunnel start at once (see below).
+// Only the final "user@host: Permission denied (publickey)." counts: OpenSSH also says "Permission
+// denied" for an unreadable key ("no such identity: ...", "Load key ...") and then tries the next key.
 const PERMANENT_SSH_ERROR =
-  /Permission denied|Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|Bad configuration option|Too many authentication failures|no such identity/i;
+  /Permission denied \(|Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|Bad configuration option|Too many authentication failures|Bad owner or permissions on/i;
 const PERMANENT_BLOCK_MS = 15 * 60_000;
 // Lines after which ssh will never open the tunnel. OpenSSH prefixes its fatal errors with "ssh: ".
 // Watching for them matters on Windows, where ssh started by Node prints the error but does not
 // exit, so waiting for the process to end would hold every request for the full 20 s.
-const FATAL_SSH_LINE = /^ssh: |Could not request local forwarding|^Connection closed by|^kex_exchange_identification/m;
+const FATAL_SSH_LINE =
+  /^ssh: |Could not request local forwarding|^Connection closed by|^Connection reset by|^Received disconnect from|^Connection timed out during banner exchange|^kex_exchange_identification/m;
 const BACKOFF_BASE_MS = 5_000;
 const BACKOFF_MAX_MS = 300_000;
 

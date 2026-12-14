@@ -209,6 +209,7 @@ const FAKE_SSH = `#!/usr/bin/env node
 const fs = require("fs"), net = require("net");
 fs.appendFileSync(process.env.FAKE_SSH_LOG, process.pid + "\\n");
 const mode = fs.readFileSync(process.env.FAKE_SSH_MODE_FILE, "utf8").trim();
+if (process.env.FAKE_SSH_WARN) process.stderr.write(process.env.FAKE_SSH_WARN + "\\n");
 if (mode === "denied") { process.stderr.write("user@login.stud.ntnu.no: Permission denied (publickey).\\n"); process.exit(255); }
 if (mode === "toomany") { process.stderr.write("Received disconnect from 129.241.0.1 port 22:2: Too many authentication failures\\nDisconnected from authenticating user u 129.241.0.1 port 22\\n"); process.exit(255); }
 if (mode === "timeout") { process.stderr.write("ssh: connect to host login.stud.ntnu.no port 22: Operation timed out\\n"); process.exit(255); }
@@ -433,6 +434,25 @@ function send(port, { method = "POST", urlPath = "/v1/chat/completions", headers
     req.end(body);
   });
 }
+
+test("a non-fatal ssh warning does not stop a working tunnel", echoOnly, async () => {
+  const f = echoEnv();
+  // OpenSSH prints these for a missing or unreadable IdentityFile, then tries the next key.
+  // An unreadable key file says "Permission denied" too, but is not the final auth failure.
+  f.env.FAKE_SSH_WARN = [
+    "no such identity: /home/u/.ssh/id_old: No such file or directory",
+    "no such identity: /home/u/.ssh/id_root: Permission denied",
+    'Load key "/home/u/.ssh/id_shared": Permission denied',
+  ].join("\n");
+  let child;
+  try {
+    child = await startServe(f);
+    const r = await send(f.port, { method: "GET", urlPath: "/v1/models" });
+    assert.equal(r.status, 200, r.body);
+  } finally {
+    cleanup(f, child);
+  }
+});
 
 test("proxy fixes requests for IDUN: empty tools, hop-by-hop headers, foreign Host", echoOnly, async () => {
   const f = echoEnv();
