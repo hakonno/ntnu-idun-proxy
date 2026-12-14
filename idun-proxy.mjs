@@ -320,7 +320,7 @@ async function waitForPort(port, ms, shouldAbort = () => false) {
   while (Date.now() < end) {
     if (shouldAbort()) return false;
     if (await portOpen(port)) return true;
-    await new Promise((r) => setTimeout(r, 250));
+    await sleep(250);
   }
   return false;
 }
@@ -359,6 +359,19 @@ function fetchModels({ local, timeoutMs, key = apiKey() }) {
   });
 }
 
+// True if a fresh HTTPS connection (TLS verified for the given servername) gets any HTTP answer.
+// Sends no key: it only proves the path to IDUN works.
+function httpsAnswers(options, timeoutMs) {
+  return new Promise((resolve) => {
+    const req = https.get({ path: "/v1/models", agent: false, timeout: timeoutMs, ...options }, (res) => {
+      res.resume();
+      resolve(true);
+    });
+    req.on("timeout", () => req.destroy(new Error("timeout")));
+    req.on("error", () => resolve(false));
+  });
+}
+
 // Through the proxy: longer than the 20 s it may spend opening an SSH tunnel on the first request.
 const LOCAL_API_TIMEOUT_MS = 25_000;
 
@@ -393,19 +406,7 @@ async function serve({ keepAliveProxy = false } = {}) {
   // A real HTTPS request, not just a TCP connect: captive portals and hijacking networks accept
   // TCP on port 443, but only the real gateway completes a TLS handshake verified for REMOTE_HOST.
   // Any HTTP status (normally 401 without a key) proves the direct route works.
-  function probeDirect(timeoutMs = 2500) {
-    return new Promise((resolve) => {
-      const req = https.get(
-        { host: REMOTE_HOST, port: 443, path: "/v1/models", timeout: timeoutMs, agent: false },
-        (res) => {
-          res.resume();
-          resolve(true);
-        },
-      );
-      req.on("timeout", () => req.destroy(new Error("timeout")));
-      req.on("error", () => resolve(false));
-    });
-  }
+  const probeDirect = (timeoutMs = 2500) => httpsAnswers({ host: REMOTE_HOST, port: 443 }, timeoutMs);
 
   function isDirectReachable() {
     const ttl = directCache.ok ? 30_000 : 60_000;
@@ -424,9 +425,7 @@ async function serve({ keepAliveProxy = false } = {}) {
     const p = sshProc;
     sshProc = null;
     try { p.kill(); } catch {}
-    try {
-      if (Number(fs.readFileSync(sshPidFile, "utf8").trim()) === p.pid) fs.unlinkSync(sshPidFile);
-    } catch {}
+    removeIfOwnedBy(sshPidFile, p.pid);
   }
 
   function recordSshFailure(reason) {
@@ -454,7 +453,7 @@ async function serve({ keepAliveProxy = false } = {}) {
     const starting = (async () => {
       stopSsh("restarting");
       // A just-stopped ssh (ours or an orphan) needs a moment to release the port.
-      for (let i = 0; i < 20 && (await portOpen(SSH_PORT, "127.0.0.1", 300)); i++) await new Promise((r) => setTimeout(r, 100));
+      for (let i = 0; i < 20 && (await portOpen(SSH_PORT, "127.0.0.1", 300)); i++) await sleep(100);
       if (await portOpen(SSH_PORT, "127.0.0.1", 500)) {
         // Spawning ssh now would log in to NTNU only to fail binding the port.
         recordSshFailure(`local port ${SSH_PORT} is already in use by another process (an old ssh tunnel?). Run 'idun off', or set IDUN_LOCAL_PORT to another port`);
@@ -506,9 +505,7 @@ async function serve({ keepAliveProxy = false } = {}) {
       proc.on("exit", (code) => {
         log(`ssh exited (${code})`);
         if (sshProc === proc) sshProc = null;
-        try {
-          if (Number(fs.readFileSync(sshPidFile, "utf8").trim()) === proc.pid) fs.unlinkSync(sshPidFile);
-        } catch {}
+        removeIfOwnedBy(sshPidFile, proc.pid);
       });
       const ok = await waitForPort(SSH_PORT, 20000, () => aborted);
       if (!ok) {
@@ -538,11 +535,7 @@ async function serve({ keepAliveProxy = false } = {}) {
     if (readRunInfo(process.pid)) {
       try { fs.unlinkSync(runFile); } catch {}
     }
-    try {
-      if (fs.existsSync(pidFile) && Number(fs.readFileSync(pidFile, "utf8").trim()) === process.pid) {
-        fs.unlinkSync(pidFile);
-      }
-    } catch {}
+    removeIfOwnedBy(pidFile, process.pid);
     process.exit(0);
   };
   process.on("SIGTERM", () => shutdown("SIGTERM"));
@@ -562,17 +555,10 @@ async function serve({ keepAliveProxy = false } = {}) {
   function checkTunnel(timeoutMs = 5000) {
     if (tunnelCheck && tunnelCheckGen === tunnelGen) return tunnelCheck;
     tunnelCheckGen = tunnelGen;
-    const check = new Promise((resolve) => {
-      const req = https.get(
-        { host: "127.0.0.1", port: SSH_PORT, servername: REMOTE_HOST, path: "/v1/models", headers: { host: REMOTE_HOST }, agent: false, timeout: timeoutMs },
-        (res) => {
-          res.resume();
-          resolve(true);
-        },
-      );
-      req.on("timeout", () => req.destroy(new Error("timeout")));
-      req.on("error", () => resolve(false));
-    }).finally(() => {
+    const check = httpsAnswers(
+      { host: "127.0.0.1", port: SSH_PORT, servername: REMOTE_HOST, headers: { host: REMOTE_HOST } },
+      timeoutMs,
+    ).finally(() => {
       if (tunnelCheck === check) tunnelCheck = null;
     });
     tunnelCheck = check;
