@@ -43,13 +43,17 @@ Ask if the user already has an IDUN API key.
 
 ### 4. Install `idun` command
 - **macOS/Linux:** Symlink `idun-proxy.mjs` to `~/.local/bin/idun` (`chmod +x`) and ensure `~/.local/bin` is in `PATH`. If an older `idun` exists, show what it points to and ask before replacing it.
-- **Windows:** Create `%USERPROFILE%\.local\bin\idun.cmd` containing `@echo off` and `node "<abs-path>\idun-proxy.mjs" %*`, and ensure `%USERPROFILE%\.local\bin` is in user `PATH`.
+- **Windows:** Create `%USERPROFILE%\.local\bin\idun.cmd` containing `@echo off` and `node "<abs-path>\idun-proxy.mjs" %*`, and ensure `%USERPROFILE%\.local\bin` is in user `PATH`. Win32-OpenSSH gives ssh sessions only the machine `PATH`, so `idun` is not found when the user logs in over SSH. If they do that, offer (ask first, back up the profile) this line for the PowerShell profile of sshd's shell: `if ($env:SSH_CONNECTION) { $env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User') }`
 
 ### 5. Optional always-on proxy
-Offer to run `idun-proxy.mjs proxy` automatically at login so `127.0.0.1:18443` is always ready (~0% CPU idle; direct on campus, on-demand SSH off campus). If a service for an older copy already exists, offer to point it at this one instead of adding a second.
+Let the user choose; explain both before asking:
+- **On demand (default, no service):** `idun on` starts the proxy, `idun off` stops it, and it stops by itself after `IDUN_IDLE_HOURS` (3) idle hours. Tools fail until the user runs `idun on` again, for example after a reboot.
+- **Always on (service at login):** `127.0.0.1:18443` is always ready (~0% CPU idle; direct on campus, on-demand SSH off campus; only the tunnel closes when idle). In return `idun off` refuses to stop it; the user stops it through the service (`idun off` prints how) or with `idun off --force` until the service starts it again.
+
+If a service for an older copy already exists, offer to point it at this one instead of adding a second.
 - **macOS:** LaunchAgent (`~/Library/LaunchAgents/...plist`).
 - **Linux:** systemd user service (`~/.config/systemd/user/idun-proxy.service`).
-- **Windows:** Scheduled Task at logon (`schtasks` / Task Scheduler) running `node "<abs-path>\idun-proxy.mjs" proxy` hidden.
+- **Windows:** Scheduled Task at logon that starts `node.exe` itself with `"<abs-path>\idun-proxy.mjs" proxy`, logon type S4U ("run whether user is logged on or not", no stored password), so no window opens. Do not wrap it in `conhost --headless`, `cmd` or `powershell`: `schtasks /End` then stops only the wrapper and leaves the proxy running.
 
 ### 6. Configure client or use case
 Using the inventory, ask one concrete question: which installed tool(s) they want to wire IDUN into — or whether they only want the local proxy endpoint (`http://127.0.0.1:18443/v1`) for Python/scripts/prototypes. Always **merge** only the `idun` provider block into existing configs, in the format that file already uses (1.x `provider`/`npm`/`options` if any 1.x is installed or the file uses it; 2.x `providers`/`package`/`settings` only if the file already uses 2.x and only 2.x is installed). Never overwrite the file, and never change the user's existing `model` / `small_model` without asking. `examples/opencode.json` is in the 1.x format that both OpenCode 1.x and 2.x read. Read `docs/clients.md` for client-specific setup/gotchas, or `docs/use-cases.md` for Python/RAG/OCR/batch recipes and NTNU usage limits.
