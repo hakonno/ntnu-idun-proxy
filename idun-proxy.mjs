@@ -27,6 +27,11 @@ const VERSION = "0.3.2";
 const SSH_HOST = process.env.IDUN_SSH_HOST || "ntnu";
 // IDUN_TEST_REMOTE_HOST is only for test.mjs (simulates being off campus); not a user setting.
 const REMOTE_HOST = process.env.IDUN_TEST_REMOTE_HOST || "llm.hpc.ntnu.no";
+// IDUN_TEST_DIRECT ("host:port") is only for test.mjs: where the direct route connects (simulates
+// being on campus). TLS is still verified for REMOTE_HOST.
+const [DIRECT_HOST, DIRECT_PORT] = process.env.IDUN_TEST_DIRECT
+  ? [process.env.IDUN_TEST_DIRECT.split(":")[0], Number(process.env.IDUN_TEST_DIRECT.split(":")[1])]
+  : [REMOTE_HOST, 443];
 const ISSUES_URL = "https://github.com/hakonno/ntnu-idun-proxy/issues";
 const LOCAL_HTTP_PORT = Number(process.env.IDUN_LOCAL_PORT || 18443);
 const SSH_PORT = LOCAL_HTTP_PORT + 1;
@@ -331,11 +336,11 @@ function fetchModels({ local, timeoutMs, key = apiKey() }) {
   return new Promise((resolve) => {
     const req = (local ? http : https).get(
       {
-        host: local ? "127.0.0.1" : REMOTE_HOST,
-        port: local ? LOCAL_HTTP_PORT : 443,
+        host: local ? "127.0.0.1" : DIRECT_HOST,
+        port: local ? LOCAL_HTTP_PORT : DIRECT_PORT,
+        servername: local ? undefined : REMOTE_HOST,
         path: "/v1/models",
-        timeout: timeoutMs,
-        headers: key ? { Authorization: `Bearer ${key}` } : {},
+        headers: { ...(local ? {} : { host: REMOTE_HOST }), ...(key ? { Authorization: `Bearer ${key}` } : {}) },
       },
       (res) => {
         let body = "";
@@ -354,20 +359,39 @@ function fetchModels({ local, timeoutMs, key = apiKey() }) {
         });
       },
     );
-    req.on("timeout", () => req.destroy(new Error("timeout")));
+    deadline(req, timeoutMs);
     req.on("error", (e) => resolve({ error: e.message }));
   });
 }
 
+// A total time limit for a short request. The `timeout` option is an idle timer: a server that
+// accepts but stalls the TLS handshake makes it fire only after about twice the time.
+function deadline(req, timeoutMs) {
+  const timer = setTimeout(() => req.destroy(new Error("timeout")), timeoutMs);
+  req.on("close", () => clearTimeout(timer));
+}
+
 // True if a fresh HTTPS connection (TLS verified for the given servername) gets any HTTP answer.
 // Sends no key: it only proves the path to IDUN works.
+const NETWORK_CHECK_MS = 3000;
+// This machine's IPv4 addresses (IPv6 temporary addresses rotate on their own, so they are left
+// out). IDUN_TEST_NETWORK_FILE is only for test.mjs: its content stands for a network switch.
+function networkSignature() {
+  const addrs = Object.values(os.networkInterfaces()).flat().filter((a) => a && !a.internal && a.family === "IPv4").map((a) => a.address).sort();
+  let test = "";
+  if (process.env.IDUN_TEST_NETWORK_FILE) {
+    try { test = fs.readFileSync(process.env.IDUN_TEST_NETWORK_FILE, "utf8"); } catch {}
+  }
+  return `${addrs.join(",")}|${test}`;
+}
+
 function httpsAnswers(options, timeoutMs) {
   return new Promise((resolve) => {
-    const req = https.get({ path: "/v1/models", agent: false, timeout: timeoutMs, ...options }, (res) => {
+    const req = https.get({ path: "/v1/models", agent: false, ...options }, (res) => {
       res.resume();
       resolve(true);
     });
-    req.on("timeout", () => req.destroy(new Error("timeout")));
+    deadline(req, timeoutMs);
     req.on("error", () => resolve(false));
   });
 }
@@ -406,7 +430,7 @@ async function serve({ keepAliveProxy = false } = {}) {
   // A real HTTPS request, not just a TCP connect: captive portals and hijacking networks accept
   // TCP on port 443, but only the real gateway completes a TLS handshake verified for REMOTE_HOST.
   // Any HTTP status (normally 401 without a key) proves the direct route works.
-  const probeDirect = (timeoutMs = 2500) => httpsAnswers({ host: REMOTE_HOST, port: 443 }, timeoutMs);
+  const probeDirect = (timeoutMs = 2500) => httpsAnswers({ host: DIRECT_HOST, port: DIRECT_PORT, servername: REMOTE_HOST, headers: { host: REMOTE_HOST } }, timeoutMs);
 
   function isDirectReachable() {
     const ttl = directCache.ok ? 30_000 : 60_000;
@@ -548,7 +572,7 @@ async function serve({ keepAliveProxy = false } = {}) {
     }
   }, 60_000).unref();
 
-  const directAgent = new https.Agent({ keepAlive: true });
+  let directAgent = new https.Agent({ keepAlive: true });
 
   let tunnelCheck = null;
   let tunnelCheckGen = -1;
@@ -578,6 +602,32 @@ async function serve({ keepAliveProxy = false } = {}) {
     // turn into one NTNU login per request.
     if (!tunnelVerified) recordSshFailure(`tunnel opened but connecting to ${REMOTE_HOST} through it failed (${why})`);
   }
+
+  // After a network switch (campus <-> home, hotspot, VPN on/off) or a wake from sleep, open
+  // connections are dead without any reset arriving: a request on a reused keep-alive socket would
+  // hang. The route may have changed too, and the ssh transport is gone. Start over at once.
+  let netSignature = networkSignature();
+  let lastTick = Date.now();
+  setInterval(() => {
+    const now = Date.now();
+    const slept = now - lastTick > NETWORK_CHECK_MS * 5;
+    lastTick = now;
+    const sig = networkSignature();
+    if (sig === netSignature && !slept) return;
+    netSignature = sig;
+    log(slept ? "woke from sleep: resetting connections" : "network changed: resetting connections");
+    directCache = { ok: false, checkedAt: 0 };
+    const oldDirect = directAgent;
+    directAgent = new https.Agent({ keepAlive: true });
+    oldDirect.destroy();
+    if (sshProc) breakTunnel(tunnelGen, "network changed");
+    // A failure on the old network (no DNS, port 22 blocked) says nothing about the new one.
+    // A rejected login (permanent) stays blocked: it does not depend on the network.
+    if (!sshPermanent) {
+      sshFails = 0;
+      sshBlockedUntil = 0;
+    }
+  }, NETWORK_CHECK_MS).unref();
 
   let loggedToolsRewrite = false;
   const server = http.createServer(async (req, res) => {
@@ -615,8 +665,8 @@ async function serve({ keepAliveProxy = false } = {}) {
     }
     const useDirect = await isDirectReachable();
     if (clientGone) return;
-    let targetHost = REMOTE_HOST;
-    let targetPort = 443;
+    let targetHost = DIRECT_HOST;
+    let targetPort = DIRECT_PORT;
     let agent = directAgent;
     let route = "direct";
     let gen = -1;

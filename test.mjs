@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import https from "node:https";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -693,5 +695,213 @@ test("requests after the forward vanished restart ssh once and succeed", echoOnl
     assert.deepEqual(results.map((r) => r.status), Array(10).fill(200));
   } finally {
     cleanup(f, child);
+  }
+});
+
+// ---------- places: campus, home, captive portal, switching networks, sleep ----------
+// The direct route (llm.hpc.ntnu.no:443) is redirected to a local TLS server whose certificate is
+// trusted for the fake IDUN host, so certificate checks stay on: a captive portal presenting its
+// own certificate must be refused, not used.
+const placesOnly = echoOnly;
+
+async function placesEnv() {
+  const f = fakeSshEnv("echo");
+  const key = path.join(f.dir, "key.pem");
+  const cert = path.join(f.dir, "cert.pem");
+  const portalKey = path.join(f.dir, "portal-key.pem");
+  const portalCert = path.join(f.dir, "portal-cert.pem");
+  for (const [k, c, cn] of [[key, cert, "unreachable.invalid"], [portalKey, portalCert, "portal.example"]]) {
+    const r = spawnSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", `/CN=${cn}`, "-addext", `subjectAltName=DNS:${cn}`, "-keyout", k, "-out", c], { stdio: "ignore" });
+    assert.equal(r.status, 0, "openssl made a test certificate");
+  }
+  const idun = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ data: [{ id: "direct-model" }] }));
+  });
+  const portal = https.createServer({ key: fs.readFileSync(portalKey), cert: fs.readFileSync(portalCert) }, (req, res) => {
+    res.writeHead(302, { location: "http://portal.example/login" });
+    res.end();
+  });
+  // What llm.hpc.ntnu.no:443 looks like from here: ok (campus), blackhole (home: packets
+  // dropped), portal (cafe wifi hijacking HTTPS), refused (hotspot).
+  const place = { direct: "ok" };
+  const stalled = [];
+  const pipes = [];
+  const front = net.createServer((c) => {
+    if (place.direct === "refused") return c.destroy();
+    if (place.direct === "blackhole") return stalled.push(c);
+    const u = net.connect(place.direct === "portal" ? portal.address().port : idun.address().port, "127.0.0.1");
+    c.pipe(u).pipe(c);
+    pipes.push({ c, u });
+    u.on("error", () => c.destroy());
+    c.on("error", () => u.destroy());
+  });
+  for (const s of [idun, portal, front]) await new Promise((r) => s.listen(0, "127.0.0.1", r));
+  const netFile = path.join(f.dir, "network");
+  fs.writeFileSync(netFile, "campus");
+  Object.assign(f.env, {
+    FAKE_TLS_KEY: key,
+    FAKE_TLS_CERT: cert,
+    NODE_EXTRA_CA_CERTS: cert,
+    IDUN_TEST_DIRECT: `127.0.0.1:${front.address().port}`,
+    IDUN_TEST_NETWORK_FILE: netFile,
+  });
+  return {
+    ...f,
+    // A real network switch gives no reset: open connections just go silent.
+    goTo(name, direct, sshMode = "echo") {
+      place.direct = direct;
+      fs.writeFileSync(path.join(f.dir, "mode"), sshMode);
+      for (const { c, u } of pipes.splice(0)) { c.unpipe(u); u.unpipe(c); u.destroy(); stalled.push(c); }
+      fs.writeFileSync(netFile, name);
+    },
+    close() {
+      for (const c of stalled) c.destroy();
+      for (const s of [idun, portal, front]) s.close();
+    },
+  };
+}
+
+test("on campus: the direct route is used and ssh is never started", placesOnly, async () => {
+  const f = await placesEnv();
+  let child;
+  try {
+    child = await startServe(f);
+    const r = await send(f.port, { method: "GET", urlPath: "/v1/models" });
+    assert.equal(r.status, 200, r.body);
+    assert.equal(r.headers["x-idun-route"], "direct");
+    const st = await runAsync(["status"], f.env);
+    assert.match(st.stdout, /Route:\s+direct/);
+    assert.match(st.stdout, /Proxy API:\s+OK \(1 models\)/);
+    assert.equal(f.spawns().length, 0, "no ssh login on campus");
+  } finally {
+    f.close();
+    cleanup(f, child);
+  }
+});
+
+test("a captive portal that intercepts HTTPS is not mistaken for IDUN", placesOnly, async () => {
+  const f = await placesEnv();
+  f.goTo("cafe", "portal");
+  let child;
+  try {
+    const st = await runAsync(["status"], f.env);
+    assert.match(st.stdout, /Direct API:\s+unreachable/, st.stdout);
+    child = await startServe(f);
+    const r = await send(f.port, { method: "GET", urlPath: "/v1/models" });
+    assert.equal(r.status, 200, r.body);
+    assert.equal(r.headers["x-idun-route"], "ssh-tunnel");
+  } finally {
+    f.close();
+    cleanup(f, child);
+  }
+});
+
+test("status at home answers within its time limit when IDUN's packets are dropped", placesOnly, async () => {
+  const f = await placesEnv();
+  f.goTo("home", "blackhole");
+  try {
+    const t0 = Date.now();
+    const st = await runAsync(["status"], f.env);
+    assert.match(st.stdout, /Direct API:\s+unreachable \(timeout\)/, st.stdout);
+    // 3.5 s limit; an idle-socket timer would take twice as long on a stalled TLS handshake
+    assert.ok(Date.now() - t0 < 6000, `status took ${Date.now() - t0} ms`);
+  } finally {
+    f.close();
+    cleanup(f);
+  }
+});
+
+test("leaving campus: requests do not hang on dead connections and move to the tunnel", placesOnly, async () => {
+  const f = await placesEnv();
+  let child;
+  try {
+    child = await startServe(f);
+    assert.equal((await send(f.port, { method: "GET", urlPath: "/v1/models" })).headers["x-idun-route"], "direct");
+    f.goTo("home", "blackhole");
+    // This one reuses the old keep-alive socket: it must end, not wait forever
+    const during = await send(f.port, { method: "GET", urlPath: "/v1/models", timeoutMs: 15_000 });
+    assert.ok(!during.hung, "request hung after the network changed");
+    const after = await send(f.port, { method: "GET", urlPath: "/v1/models", timeoutMs: 15_000 });
+    assert.equal(after.status, 200, JSON.stringify(after));
+    assert.equal(after.headers["x-idun-route"], "ssh-tunnel");
+  } finally {
+    f.close();
+    cleanup(f, child);
+  }
+});
+
+test("a failure on one network does not block the tunnel on the next", placesOnly, async () => {
+  const f = await placesEnv();
+  f.goTo("cafe", "portal", "timeout"); // port 22 blocked
+  let child;
+  try {
+    child = await startServe(f);
+    const blocked = await send(f.port, { method: "GET", urlPath: "/v1/models" });
+    assert.equal(blocked.status, 503);
+    assert.match(blocked.body, /port 22: Operation timed out/);
+    // A hotspot refuses the direct route at once, so this runs well inside the 5 s backoff
+    f.goTo("hotspot", "refused");
+    await sleep(3500); // the proxy notices the switch within 3 s
+    const hotspot = await send(f.port, { method: "GET", urlPath: "/v1/models", timeoutMs: 15_000 });
+    assert.equal(hotspot.status, 200, JSON.stringify(hotspot));
+    assert.equal(hotspot.headers["x-idun-route"], "ssh-tunnel");
+  } finally {
+    f.close();
+    cleanup(f, child);
+  }
+});
+
+test("after a sleep the tunnel is restarted instead of left half-dead", placesOnly, async () => {
+  const f = await placesEnv();
+  f.goTo("home", "blackhole");
+  let child;
+  try {
+    child = await startServe(f);
+    assert.equal((await send(f.port, { method: "GET", urlPath: "/v1/models" })).status, 200);
+    assert.equal(f.spawns().length, 1);
+    // SIGSTOP freezes the proxy's timers like a laptop sleep; its clock jumps on wake
+    process.kill(child.pid, "SIGSTOP");
+    await sleep(16_000);
+    process.kill(child.pid, "SIGCONT");
+    await sleep(1000);
+    const r = await send(f.port, { method: "GET", urlPath: "/v1/models", timeoutMs: 15_000 });
+    assert.equal(r.status, 200, JSON.stringify(r));
+    assert.equal(f.spawns().length, 2, "a fresh ssh after waking");
+    assert.match(fs.readFileSync(path.join(f.dir, ".idun-tunnel", "tunnel.log"), "utf8"), /woke from sleep/);
+  } finally {
+    f.close();
+    cleanup(f, child);
+  }
+});
+
+test("commands in odd orders keep one proxy and clean state", placesOnly, async () => {
+  const f = await placesEnv();
+  try {
+    const seq = async (args) => {
+      const r = await runAsync(args, f.env);
+      return { ...r, out: r.stdout + r.stderr };
+    };
+    assert.match((await seq(["off"])).out, /not running/);
+    const r1 = await seq(["restart"]);
+    assert.match(r1.out, /not running; starting it/);
+    assert.match(r1.out, /Route:\s+direct/);
+    const pid1 = Number(/on \(pid (\d+)/.exec(r1.out)[1]);
+    const on = await seq(["on"]);
+    assert.match(on.out, /already running/);
+    assert.match(on.out, new RegExp(`pid ${pid1},.*on-demand`));
+    const r2 = await seq(["restart"]);
+    const pid2 = Number(/on \(pid (\d+)/.exec(r2.out)[1]);
+    assert.notEqual(pid2, pid1);
+    assert.equal(alive(pid1), false, "old proxy is gone");
+    assert.match((await runAsync(["models"], { ...f.env, IDUN_API_KEY: "sk-test" })).stdout, /direct-model/);
+    assert.equal((await seq(["off"])).status, 0);
+    assert.match((await seq(["off"])).out, /not running/);
+    assert.match((await seq(["status"])).out, /IDUN proxy:\s+off/);
+    const left = fs.readdirSync(path.join(f.dir, ".idun-tunnel")).filter((n) => n.includes(f.port));
+    assert.deepEqual(left, [], "no pid or run files left behind");
+  } finally {
+    f.close();
+    cleanup(f);
   }
 });
