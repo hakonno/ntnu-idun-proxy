@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Smart local proxy & on-demand SSH tunnel for the NTNU IDUN LLM API (https://llm.hpc.ntnu.no).
 //
-// Usage: node idun-proxy.mjs on | off | restart | status | models | usage | stats | proxy | --version
+// Usage: node idun-proxy.mjs on | off [--force] | restart | status | models | usage | stats | proxy | help | --version
 //
 // Environment variables (optional):
 //   IDUN_SSH_HOST   SSH host alias in ~/.ssh/config (default: "ntnu")
@@ -27,6 +27,14 @@ const VERSION = "0.3.2";
 const SSH_HOST = process.env.IDUN_SSH_HOST || "ntnu";
 // IDUN_TEST_REMOTE_HOST is only for test.mjs (simulates being off campus); not a user setting.
 const REMOTE_HOST = process.env.IDUN_TEST_REMOTE_HOST || "llm.hpc.ntnu.no";
+// IDUN_TEST_DIRECT ("host:port") is only for test.mjs: where the direct route connects (simulates
+// being on campus). TLS is still verified for REMOTE_HOST.
+// IDUN_TEST_SSH is only for test.mjs: a fake ssh script, run with node (Windows cannot run a
+// script named "ssh" from PATH).
+const SSH_COMMAND = process.env.IDUN_TEST_SSH ? [process.execPath, process.env.IDUN_TEST_SSH] : ["ssh"];
+const [DIRECT_HOST, DIRECT_PORT] = process.env.IDUN_TEST_DIRECT
+  ? [process.env.IDUN_TEST_DIRECT.split(":")[0], Number(process.env.IDUN_TEST_DIRECT.split(":")[1])]
+  : [REMOTE_HOST, 443];
 const ISSUES_URL = "https://github.com/hakonno/ntnu-idun-proxy/issues";
 const LOCAL_HTTP_PORT = Number(process.env.IDUN_LOCAL_PORT || 18443);
 const SSH_PORT = LOCAL_HTTP_PORT + 1;
@@ -225,9 +233,10 @@ function killOrphanSsh() {
   }
 }
 
-function sendProxyError(res, status, message, retryAfterSec) {
+function sendProxyError(res, status, message, retryAfterSec, route) {
   if (res.headersSent) return res.destroy();
   const headers = { "content-type": "application/json" };
+  if (route) headers["x-idun-route"] = route; // so `status` shows the route that failed
   if (retryAfterSec) headers["retry-after"] = String(retryAfterSec);
   res.writeHead(status, headers);
   res.end(`${JSON.stringify({ error: { message: `idun-proxy: ${message}`, type: "idun_proxy_error", code: String(status) } })}\n`);
@@ -331,15 +340,21 @@ function fetchModels({ local, timeoutMs, key = apiKey() }) {
   return new Promise((resolve) => {
     const req = (local ? http : https).get(
       {
-        host: local ? "127.0.0.1" : REMOTE_HOST,
-        port: local ? LOCAL_HTTP_PORT : 443,
+        host: local ? "127.0.0.1" : DIRECT_HOST,
+        port: local ? LOCAL_HTTP_PORT : DIRECT_PORT,
+        servername: local ? undefined : REMOTE_HOST,
         path: "/v1/models",
-        timeout: timeoutMs,
-        headers: key ? { Authorization: `Bearer ${key}` } : {},
+        headers: { ...(local ? {} : { host: REMOTE_HOST }), ...(key ? { Authorization: `Bearer ${key}` } : {}) },
       },
       (res) => {
         let body = "";
         res.on("data", (c) => (body += c));
+        // A connection that closes mid-answer emits no "end"; without this the CLI would exit 0
+        // with no output once nothing else keeps it alive.
+        res.on("error", (e) => resolve({ error: e.message }));
+        res.on("close", () => {
+          if (!res.complete) resolve({ error: "connection closed before the answer was complete" });
+        });
         res.on("end", () => {
           let j = null;
           try { j = JSON.parse(body); } catch {}
@@ -354,20 +369,39 @@ function fetchModels({ local, timeoutMs, key = apiKey() }) {
         });
       },
     );
-    req.on("timeout", () => req.destroy(new Error("timeout")));
+    deadline(req, timeoutMs);
     req.on("error", (e) => resolve({ error: e.message }));
   });
 }
 
+// A total time limit for a short request. The `timeout` option is an idle timer: a server that
+// accepts but stalls the TLS handshake makes it fire only after about twice the time.
+function deadline(req, timeoutMs) {
+  const timer = setTimeout(() => req.destroy(new Error("timeout")), timeoutMs);
+  req.on("close", () => clearTimeout(timer));
+}
+
 // True if a fresh HTTPS connection (TLS verified for the given servername) gets any HTTP answer.
 // Sends no key: it only proves the path to IDUN works.
+const NETWORK_CHECK_MS = 3000;
+// This machine's IPv4 addresses (IPv6 temporary addresses rotate on their own, so they are left
+// out). IDUN_TEST_NETWORK_FILE is only for test.mjs: its content stands for a network switch.
+function networkSignature() {
+  const addrs = Object.values(os.networkInterfaces()).flat().filter((a) => a && !a.internal && (a.family === "IPv4" || a.family === 4)).map((a) => a.address).sort();
+  let test = "";
+  if (process.env.IDUN_TEST_NETWORK_FILE) {
+    try { test = fs.readFileSync(process.env.IDUN_TEST_NETWORK_FILE, "utf8"); } catch {}
+  }
+  return `${addrs.join(",")}|${test}`;
+}
+
 function httpsAnswers(options, timeoutMs) {
   return new Promise((resolve) => {
-    const req = https.get({ path: "/v1/models", agent: false, timeout: timeoutMs, ...options }, (res) => {
+    const req = https.get({ path: "/v1/models", agent: false, ...options }, (res) => {
       res.resume();
       resolve(true);
     });
-    req.on("timeout", () => req.destroy(new Error("timeout")));
+    deadline(req, timeoutMs);
     req.on("error", () => resolve(false));
   });
 }
@@ -389,6 +423,7 @@ async function serve({ keepAliveProxy = false } = {}) {
   let sshStarting = null;
   let lastUse = Date.now();
   let directCache = { ok: false, checkedAt: 0 };
+  let netGen = 0; // counts network switches and wakes from sleep
   let directProbe = null;
 
   // SSH failure bookkeeping (backoff / circuit breaker).
@@ -406,14 +441,16 @@ async function serve({ keepAliveProxy = false } = {}) {
   // A real HTTPS request, not just a TCP connect: captive portals and hijacking networks accept
   // TCP on port 443, but only the real gateway completes a TLS handshake verified for REMOTE_HOST.
   // Any HTTP status (normally 401 without a key) proves the direct route works.
-  const probeDirect = (timeoutMs = 2500) => httpsAnswers({ host: REMOTE_HOST, port: 443 }, timeoutMs);
+  const probeDirect = (timeoutMs = 2500) => httpsAnswers({ host: DIRECT_HOST, port: DIRECT_PORT, servername: REMOTE_HOST, headers: { host: REMOTE_HOST } }, timeoutMs);
 
   function isDirectReachable() {
     const ttl = directCache.ok ? 30_000 : 60_000;
     if (Date.now() - directCache.checkedAt < ttl) return directCache.ok;
+    const gen = netGen;
     directProbe ??= probeDirect().then((ok) => {
-      directCache = { ok, checkedAt: Date.now() };
-      directProbe = null;
+      // A probe started on the previous network must not decide the route on this one
+      if (gen === netGen) directCache = { ok, checkedAt: Date.now() };
+      if (gen === netGen) directProbe = null;
       return ok;
     });
     return directProbe;
@@ -450,6 +487,7 @@ async function serve({ keepAliveProxy = false } = {}) {
       if (!sshStarting && tunnelGen === genBefore) break;
     }
     if (Date.now() < sshBlockedUntil) return false;
+    const startGen = netGen;
     const starting = (async () => {
       stopSsh("restarting");
       // A just-stopped ssh (ours or an orphan) needs a moment to release the port.
@@ -461,8 +499,9 @@ async function serve({ keepAliveProxy = false } = {}) {
       }
       log(`starting ssh tunnel via ${SSH_HOST}`);
       const proc = spawn(
-        "ssh",
+        SSH_COMMAND[0],
         [
+          ...SSH_COMMAND.slice(1),
           "-N",
           "-o", "BatchMode=yes",
           "-o", "StrictHostKeyChecking=accept-new",
@@ -494,7 +533,7 @@ async function serve({ keepAliveProxy = false } = {}) {
       proc.stderr.on("data", (d) => {
         const text = d.toString().trim();
         if (!text) return;
-        log(`ssh: ${text}`);
+        log(`ssh stderr: ${text}`);
         stderrTail = (stderrTail + d.toString()).slice(-4096); // raw, so a line split across chunks stays whole
         if (FATAL_SSH_LINE.test(stderrTail) || PERMANENT_SSH_ERROR.test(stderrTail)) aborted = true;
       });
@@ -514,7 +553,9 @@ async function serve({ keepAliveProxy = false } = {}) {
         // generic "Disconnected from ..." line.
         const lines = stderrTail.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
         const reason = spawnError || lines.find((l) => PERMANENT_SSH_ERROR.test(l)) || lines.at(-1);
-        recordSshFailure(reason || "ssh did not open the tunnel within 20s");
+        // Started on the previous network: no reason to hold back the next attempt (but a
+        // rejected login counts anywhere)
+        if (startGen === netGen || PERMANENT_SSH_ERROR.test(reason || "")) recordSshFailure(reason || "ssh did not open the tunnel within 20s");
         return false;
       }
       tunnelGen++;
@@ -548,7 +589,7 @@ async function serve({ keepAliveProxy = false } = {}) {
     }
   }, 60_000).unref();
 
-  const directAgent = new https.Agent({ keepAlive: true });
+  let directAgent = new https.Agent({ keepAlive: true });
 
   let tunnelCheck = null;
   let tunnelCheckGen = -1;
@@ -565,7 +606,7 @@ async function serve({ keepAliveProxy = false } = {}) {
     return check;
   }
 
-  function breakTunnel(gen, why) {
+  function breakTunnel(gen, why, { countFailure = true } = {}) {
     if (gen !== tunnelGen || tunnelBrokenGen === gen) return;
     tunnelBrokenGen = gen;
     // After sleep/wake or a network switch the local tunnel port still accepts connections while
@@ -576,8 +617,53 @@ async function serve({ keepAliveProxy = false } = {}) {
     old.destroy();
     // A tunnel that never worked counts as a failed attempt, so a broken path cannot
     // turn into one NTNU login per request.
-    if (!tunnelVerified) recordSshFailure(`tunnel opened but connecting to ${REMOTE_HOST} through it failed (${why})`);
+    if (!tunnelVerified && countFailure) recordSshFailure(`tunnel opened but connecting to ${REMOTE_HOST} through it failed (${why})`);
   }
+
+  // After a network switch (campus <-> home, hotspot) or a wake from sleep, open connections can
+  // be dead without any reset arriving: a request on such a socket would hang. But an added
+  // address (VPN, Tailscale, Docker) changes nothing for them, and live LLM streams must keep
+  // running. So: new requests get fresh connections and a fresh route decision, and open
+  // connections are only dropped once a fresh connection over the same route fails.
+  let netSignature = networkSignature();
+  let lastTick = Date.now();
+  setInterval(() => {
+    const now = Date.now();
+    const slept = now - lastTick > NETWORK_CHECK_MS * 5;
+    lastTick = now;
+    const sig = networkSignature();
+    if (sig === netSignature && !slept) return;
+    netSignature = sig;
+    const gen = ++netGen;
+    log(slept ? "woke from sleep: checking connections" : "network changed: checking connections");
+    directCache = { ok: false, checkedAt: 0 };
+    directProbe = null;
+    for (const agent of [directAgent, tunnelAgent]) {
+      for (const list of Object.values(agent.freeSockets)) for (const sock of list) sock.destroy();
+    }
+    if (Object.values(directAgent.sockets).some((l) => l.length)) {
+      const agent = directAgent;
+      probeDirect().then((ok) => {
+        if (ok || gen !== netGen || agent !== directAgent) return;
+        log("direct route is gone: dropping its connections");
+        directAgent = new https.Agent({ keepAlive: true });
+        agent.destroy();
+      });
+    }
+    if (sshProc && !sshStarting) {
+      const tGen = tunnelGen;
+      tunnelCheck = null;
+      checkTunnel().then((alive) => {
+        if (!alive) breakTunnel(tGen, "network changed", { countFailure: false });
+      });
+    }
+    // A failure on the old network (no DNS, port 22 blocked) says nothing about the new one.
+    // A rejected login (permanent) stays blocked: it does not depend on the network.
+    if (!sshPermanent) {
+      sshFails = 0;
+      sshBlockedUntil = 0;
+    }
+  }, NETWORK_CHECK_MS).unref();
 
   let loggedToolsRewrite = false;
   const server = http.createServer(async (req, res) => {
@@ -615,8 +701,8 @@ async function serve({ keepAliveProxy = false } = {}) {
     }
     const useDirect = await isDirectReachable();
     if (clientGone) return;
-    let targetHost = REMOTE_HOST;
-    let targetPort = 443;
+    let targetHost = DIRECT_HOST;
+    let targetPort = DIRECT_PORT;
     let agent = directAgent;
     let route = "direct";
     let gen = -1;
@@ -627,15 +713,16 @@ async function serve({ keepAliveProxy = false } = {}) {
       if (clientGone) return;
       if (!ok) {
         const retry = Math.max(1, Math.ceil((sshBlockedUntil - Date.now()) / 1000));
-        const last = sshLastError ? ` Last error: ${sshLastError}.` : "";
+        const last = sshLastError ? ` Last error: ${sshLastError.replace(/\.+$/, "")}.` : "";
         const fix = sshPermanent
-          ? ` Fix the SSH setup (test with: ssh -o BatchMode=yes ${SSH_HOST} echo OK), then run 'idun off' and 'idun on' to retry now.`
+          ? ` Fix the SSH setup (test with: ssh -o BatchMode=yes ${SSH_HOST} echo OK), then ${keepAliveProxy ? "restart the proxy through its service" : "run 'idun restart'"} to retry now.`
           : "";
         sendProxyError(
           res,
           503,
           `SSH tunnel via '${SSH_HOST}' is unavailable; next attempt in ${retry}s.${last}${fix} Log: ${logFile}. Problems with this tool: ${ISSUES_URL}`,
           retry,
+          route,
         );
         return;
       }
@@ -688,7 +775,7 @@ async function serve({ keepAliveProxy = false } = {}) {
           });
         } else breakTunnel(gen, why);
       }
-      sendProxyError(res, 502, `upstream error (${route}): ${e.message}. Log: ${logFile}`);
+      sendProxyError(res, 502, `upstream error (${route}): ${e.message}. Log: ${logFile}`, 0, route);
     });
     if (body) for (const c of body.chunks) up.write(c);
     if (body?.complete) up.end();
@@ -753,7 +840,7 @@ async function startVerified(oldPid = null) {
     await sleep(100);
   }
   if (!pid || pid === oldPid) {
-    console.log(`Failed: no new IDUN proxy owns 127.0.0.1:${LOCAL_HTTP_PORT}. See ${logFile}`);
+    console.error(`Failed: no new IDUN proxy owns 127.0.0.1:${LOCAL_HTTP_PORT}. See ${logFile}`);
     process.exitCode = 1;
     return false;
   }
@@ -770,11 +857,12 @@ async function startDetached() {
   process.stdout.write("Starting IDUN smart proxy ... ");
   const ok = await waitForPort(LOCAL_HTTP_PORT, 15000);
   if (!ok) {
-    console.log(`failed. See ${logFile}`);
+    console.log("failed.");
+    console.error(`Failed: the proxy did not start listening on 127.0.0.1:${LOCAL_HTTP_PORT}. See ${logFile}`);
     process.exitCode = 1;
     return false;
   }
-  console.log("up.");
+  console.log("started.");
   return true;
 }
 
@@ -783,7 +871,7 @@ Restart it through that service, so it is not started twice:
   macOS (LaunchAgent): launchctl kickstart -k gui/$(id -u)/<your LaunchAgent label>
   Linux (systemd):     systemctl --user restart idun-proxy
   Windows (task):      schtasks /End /TN "<task name>" then schtasks /Run /TN "<task name>"
-If you started it by hand, stop it with 'idun off' and start it again the same way.`;
+If you started it by hand, stop it with 'idun off --force' and start it again the same way.`;
 
 // Restarts an on-demand proxy so it runs the code now on disk (e.g. after a git pull). An
 // always-on proxy belongs to a service manager we cannot identify for sure, so it is left alone.
@@ -791,7 +879,7 @@ async function restart() {
   const pid = readPid();
   if (!pid) {
     if (await portOpen(LOCAL_HTTP_PORT, "127.0.0.1", 500)) {
-      console.log(`Failed: an unknown process is listening on 127.0.0.1:${LOCAL_HTTP_PORT}; not touching it.`);
+      console.error(`Failed: an unknown process is listening on 127.0.0.1:${LOCAL_HTTP_PORT}; not touching it.`);
       process.exitCode = 1;
       return;
     }
@@ -801,13 +889,13 @@ async function restart() {
   }
   const mode = runMode(pid);
   if (mode !== "serve") {
-    console.log(mode === "proxy" ? SERVICE_RESTART_HELP : `Could not tell how the IDUN proxy (pid ${pid}) was started.\n${SERVICE_RESTART_HELP}`);
+    console.error(mode === "proxy" ? SERVICE_RESTART_HELP : `Could not tell how the IDUN proxy (pid ${pid}) was started.\n${SERVICE_RESTART_HELP}`);
     process.exitCode = 1;
     return;
   }
   const stopped = await stopProxy(pid);
   if (!stopped.ok) {
-    console.log(`Failed: ${stopped.message}. See ${logFile}`);
+    console.error(`Failed: ${stopped.message}. See ${logFile}`);
     process.exitCode = 1;
     return;
   }
@@ -817,7 +905,7 @@ async function restart() {
     return status();
   }
   if (await portOpen(LOCAL_HTTP_PORT, "127.0.0.1", 500)) {
-    console.log(`Failed: 127.0.0.1:${LOCAL_HTTP_PORT} was taken by an unknown process after stopping the proxy.`);
+    console.error(`Failed: 127.0.0.1:${LOCAL_HTTP_PORT} was taken by an unknown process after stopping the proxy.`);
     process.exitCode = 1;
     return;
   }
@@ -851,7 +939,7 @@ async function stopProxy(pid) {
   return { ok: true };
 }
 
-async function off() {
+async function off({ force = false } = {}) {
   const pid = readPid();
   if (!pid) {
     console.log("IDUN proxy is not running.");
@@ -859,14 +947,28 @@ async function off() {
     if (orphan) console.log(`Stopped a leftover SSH tunnel (pid ${orphan}).`);
     return;
   }
+  // An always-on proxy is normally kept alive by a service (LaunchAgent KeepAlive, systemd
+  // Restart=), which starts it again right away: stopping it would only cut running requests.
+  if (runMode(pid) === "proxy" && !force) {
+    console.error(`The IDUN proxy (pid ${pid}) runs in always-on mode, usually started by a service that would start it again at once.\n${SERVICE_STOP_HELP}`);
+    process.exitCode = 1;
+    return;
+  }
   const r = await stopProxy(pid);
   if (!r.ok) {
-    console.log(`Failed: ${r.message}. See ${logFile}`);
+    console.error(`Failed: ${r.message}. See ${logFile}`);
     process.exitCode = 1;
     return;
   }
   console.log("IDUN proxy stopped.");
 }
+
+const SERVICE_STOP_HELP = `To turn it off, stop that service (it starts again at your next login):
+  macOS (LaunchAgent): launchctl bootout gui/$(id -u)/<your LaunchAgent label>
+  Linux (systemd):     systemctl --user stop idun-proxy
+  Windows (task):      schtasks /End /TN "<task name>"
+If you started it by hand, run 'idun off --force'.
+You do not need to turn it off on campus: it connects directly there.`;
 
 // How the running proxy was started: from its run info, else from its command line.
 function runMode(pid) {
@@ -876,12 +978,13 @@ function runMode(pid) {
   return m ? m[1] : null;
 }
 
-function restartHint(pid) {
-  const mode = runMode(pid);
+function restartHint(mode) {
   if (mode === "serve") return "Run 'idun restart'.";
   if (mode === "proxy") return "Restart it through the service that runs it (see README, Updating).";
   return "Restart it the way it was started (see README, Updating).";
 }
+
+const modelCount = (n) => (n === null ? "no model list" : `${n} models`);
 
 async function status() {
   const pid = readPid();
@@ -891,7 +994,7 @@ async function status() {
     const d = await fetchModels({ local: false, timeoutMs: 3500 });
     console.log("IDUN proxy:  off");
     if (d.status === 200) {
-      console.log(`Direct API:  OK (${d.models} models, on NTNU network/VPN)`);
+      console.log(`Direct API:  OK (${modelCount(d.models)}, on NTNU network/VPN)`);
       console.log(`Tip:         Run 'idun on' so local tools can connect on 127.0.0.1:${LOCAL_HTTP_PORT}.`);
     } else if (d.status) {
       console.log(`Direct API:  reachable (HTTP ${d.status}${apiKey() ? "" : `, ${keyHint()}`})`);
@@ -908,7 +1011,8 @@ async function status() {
     return;
   }
 
-  console.log(`IDUN proxy:  on (pid ${pid}, 127.0.0.1:${LOCAL_HTTP_PORT})`);
+  const mode = runMode(pid);
+  console.log(`IDUN proxy:  on (pid ${pid}, 127.0.0.1:${LOCAL_HTTP_PORT}${{ proxy: ", always-on", serve: ", on-demand" }[mode] || ""})`);
   // Before the API check, so it shows even when the upstream hangs.
   const fresh = codeFreshness(pid);
   if (fresh.state === "current") {
@@ -917,11 +1021,11 @@ async function status() {
     const where = fresh.run.script && fresh.run.script !== selfPath ? ` from ${fresh.run.script}` : "";
     console.log(
       `Code:        OUTDATED: the running ntnu-idun-proxy (${fresh.run.version}${where}, started ${fresh.run.startedAt}) ` +
-        `differs from the file on disk (${VERSION}). ${restartHint(pid)}`,
+        `differs from the file on disk (${VERSION}). ${restartHint(mode)}`,
     );
   } else {
     console.log(
-      `Code:        unknown (cannot verify which code the running process runs, e.g. it was started by an older version). ${restartHint(pid)}`,
+      `Code:        unknown (cannot verify which code the running process runs, e.g. it was started by an older version). ${restartHint(mode)}`,
     );
   }
   const r = await fetchModels({ local: true, timeoutMs: LOCAL_API_TIMEOUT_MS });
@@ -929,7 +1033,7 @@ async function status() {
     console.log(`Proxy API:   failed (${r.error})`);
   } else if (r.status === 200) {
     console.log(`Route:       ${r.route}`);
-    console.log(`Proxy API:   OK (${r.models} models)`);
+    console.log(`Proxy API:   OK (${modelCount(r.models)})`);
   } else {
     console.log(`Route:       ${r.route}`);
     console.log(`Proxy API:   HTTP ${r.status}${apiKey() ? "" : ` (${keyHint()})`}`);
@@ -967,15 +1071,24 @@ async function listModels() {
   for (const id of ids) console.log(`  ${id}`);
 }
 
+const USAGE = "Usage: idun on | off [--force] | restart | status | models | usage | stats | proxy | help | --version";
+
+// `idun status | head -1` closes the pipe early: end quietly instead of crashing with a stack trace
+process.stdout.on("error", (e) => { if (e.code === "EPIPE") process.exit(process.exitCode ?? 0); else throw e; });
+
 const cmd = process.argv[2] || "status";
 if (cmd === "--version" || cmd === "-v" || cmd === "version") console.log(`idun-proxy ${VERSION}`);
 else if (cmd === "serve") serve({ keepAliveProxy: false });
 else if (cmd === "proxy") serve({ keepAliveProxy: true });
 else if (cmd === "on") on();
-else if (cmd === "off") off();
+else if (cmd === "off") off({ force: process.argv.slice(3).some((a) => a === "--force" || a === "-f") });
 else if (cmd === "restart") restart();
 else if (cmd === "status") status();
 else if (cmd === "models") listModels();
 else if (cmd === "usage" || cmd === "dashboard") openUrl("https://ai.hpc.ntnu.no/api-key/dashboard");
 else if (cmd === "stats") openUrl("https://ai.hpc.ntnu.no/stats");
-else console.log("Usage: idun on | off | restart | status | models | usage | stats | proxy | --version");
+else if (cmd === "help" || cmd === "--help" || cmd === "-h") console.log(USAGE);
+else {
+  console.error(`Unknown command '${cmd}'.\n${USAGE}`);
+  process.exitCode = 2;
+}

@@ -97,10 +97,11 @@ Paste this into your local AI coding agent:
 - `node idun-proxy.mjs models` — list all live IDUN models
 - `node idun-proxy.mjs usage` — open your Feide token-usage dashboard
 - `node idun-proxy.mjs stats` — open live IDUN cluster load stats
-- `node idun-proxy.mjs off` — stop the local proxy (waits until it has exited)
+- `node idun-proxy.mjs off` — stop a proxy started with `on` (waits until it has exited). An always-on proxy run by a service is left alone, because the service would start it again; stop it through the service, or use `off --force` if you started it by hand
 - `node idun-proxy.mjs restart` — restart a proxy started with `on`, so it runs the code now on disk
 - `node idun-proxy.mjs proxy` — always-on mode for LaunchAgent / systemd / Task Scheduler (closes SSH tunnel after 3h idle while keeping the proxy listening)
 - `node idun-proxy.mjs --version` — print the version
+- `node idun-proxy.mjs help` — list the commands. When a command itself fails (for example `off` cannot stop the proxy, or an unknown command), it writes to stderr and exits non-zero. `status` and `on` report the state they find (such as `Proxy API: HTTP 503`) on stdout and exit 0
 
 ## Configuration (optional env vars)
 
