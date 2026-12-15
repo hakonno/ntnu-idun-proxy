@@ -349,6 +349,12 @@ function fetchModels({ local, timeoutMs, key = apiKey() }) {
       (res) => {
         let body = "";
         res.on("data", (c) => (body += c));
+        // A connection that closes mid-answer emits no "end"; without this the CLI would exit 0
+        // with no output once nothing else keeps it alive.
+        res.on("error", (e) => resolve({ error: e.message }));
+        res.on("close", () => {
+          if (!res.complete) resolve({ error: "connection closed before the answer was complete" });
+        });
         res.on("end", () => {
           let j = null;
           try { j = JSON.parse(body); } catch {}
@@ -381,7 +387,7 @@ const NETWORK_CHECK_MS = 3000;
 // This machine's IPv4 addresses (IPv6 temporary addresses rotate on their own, so they are left
 // out). IDUN_TEST_NETWORK_FILE is only for test.mjs: its content stands for a network switch.
 function networkSignature() {
-  const addrs = Object.values(os.networkInterfaces()).flat().filter((a) => a && !a.internal && a.family === "IPv4").map((a) => a.address).sort();
+  const addrs = Object.values(os.networkInterfaces()).flat().filter((a) => a && !a.internal && (a.family === "IPv4" || a.family === 4)).map((a) => a.address).sort();
   let test = "";
   if (process.env.IDUN_TEST_NETWORK_FILE) {
     try { test = fs.readFileSync(process.env.IDUN_TEST_NETWORK_FILE, "utf8"); } catch {}
@@ -417,6 +423,7 @@ async function serve({ keepAliveProxy = false } = {}) {
   let sshStarting = null;
   let lastUse = Date.now();
   let directCache = { ok: false, checkedAt: 0 };
+  let netGen = 0; // counts network switches and wakes from sleep
   let directProbe = null;
 
   // SSH failure bookkeeping (backoff / circuit breaker).
@@ -439,9 +446,11 @@ async function serve({ keepAliveProxy = false } = {}) {
   function isDirectReachable() {
     const ttl = directCache.ok ? 30_000 : 60_000;
     if (Date.now() - directCache.checkedAt < ttl) return directCache.ok;
+    const gen = netGen;
     directProbe ??= probeDirect().then((ok) => {
-      directCache = { ok, checkedAt: Date.now() };
-      directProbe = null;
+      // A probe started on the previous network must not decide the route on this one
+      if (gen === netGen) directCache = { ok, checkedAt: Date.now() };
+      if (gen === netGen) directProbe = null;
       return ok;
     });
     return directProbe;
@@ -478,6 +487,7 @@ async function serve({ keepAliveProxy = false } = {}) {
       if (!sshStarting && tunnelGen === genBefore) break;
     }
     if (Date.now() < sshBlockedUntil) return false;
+    const startGen = netGen;
     const starting = (async () => {
       stopSsh("restarting");
       // A just-stopped ssh (ours or an orphan) needs a moment to release the port.
@@ -543,7 +553,9 @@ async function serve({ keepAliveProxy = false } = {}) {
         // generic "Disconnected from ..." line.
         const lines = stderrTail.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
         const reason = spawnError || lines.find((l) => PERMANENT_SSH_ERROR.test(l)) || lines.at(-1);
-        recordSshFailure(reason || "ssh did not open the tunnel within 20s");
+        // Started on the previous network: no reason to hold back the next attempt (but a
+        // rejected login counts anywhere)
+        if (startGen === netGen || PERMANENT_SSH_ERROR.test(reason || "")) recordSshFailure(reason || "ssh did not open the tunnel within 20s");
         return false;
       }
       tunnelGen++;
@@ -594,7 +606,7 @@ async function serve({ keepAliveProxy = false } = {}) {
     return check;
   }
 
-  function breakTunnel(gen, why) {
+  function breakTunnel(gen, why, { countFailure = true } = {}) {
     if (gen !== tunnelGen || tunnelBrokenGen === gen) return;
     tunnelBrokenGen = gen;
     // After sleep/wake or a network switch the local tunnel port still accepts connections while
@@ -605,12 +617,14 @@ async function serve({ keepAliveProxy = false } = {}) {
     old.destroy();
     // A tunnel that never worked counts as a failed attempt, so a broken path cannot
     // turn into one NTNU login per request.
-    if (!tunnelVerified) recordSshFailure(`tunnel opened but connecting to ${REMOTE_HOST} through it failed (${why})`);
+    if (!tunnelVerified && countFailure) recordSshFailure(`tunnel opened but connecting to ${REMOTE_HOST} through it failed (${why})`);
   }
 
-  // After a network switch (campus <-> home, hotspot, VPN on/off) or a wake from sleep, open
-  // connections are dead without any reset arriving: a request on a reused keep-alive socket would
-  // hang. The route may have changed too, and the ssh transport is gone. Start over at once.
+  // After a network switch (campus <-> home, hotspot) or a wake from sleep, open connections can
+  // be dead without any reset arriving: a request on such a socket would hang. But an added
+  // address (VPN, Tailscale, Docker) changes nothing for them, and live LLM streams must keep
+  // running. So: new requests get fresh connections and a fresh route decision, and open
+  // connections are only dropped once a fresh connection over the same route fails.
   let netSignature = networkSignature();
   let lastTick = Date.now();
   setInterval(() => {
@@ -620,12 +634,29 @@ async function serve({ keepAliveProxy = false } = {}) {
     const sig = networkSignature();
     if (sig === netSignature && !slept) return;
     netSignature = sig;
-    log(slept ? "woke from sleep: resetting connections" : "network changed: resetting connections");
+    const gen = ++netGen;
+    log(slept ? "woke from sleep: checking connections" : "network changed: checking connections");
     directCache = { ok: false, checkedAt: 0 };
-    const oldDirect = directAgent;
-    directAgent = new https.Agent({ keepAlive: true });
-    oldDirect.destroy();
-    if (sshProc) breakTunnel(tunnelGen, "network changed");
+    directProbe = null;
+    for (const agent of [directAgent, tunnelAgent]) {
+      for (const list of Object.values(agent.freeSockets)) for (const sock of list) sock.destroy();
+    }
+    if (Object.values(directAgent.sockets).some((l) => l.length)) {
+      const agent = directAgent;
+      probeDirect().then((ok) => {
+        if (ok || gen !== netGen || agent !== directAgent) return;
+        log("direct route is gone: dropping its connections");
+        directAgent = new https.Agent({ keepAlive: true });
+        agent.destroy();
+      });
+    }
+    if (sshProc && !sshStarting) {
+      const tGen = tunnelGen;
+      tunnelCheck = null;
+      checkTunnel().then((alive) => {
+        if (!alive) breakTunnel(tGen, "network changed", { countFailure: false });
+      });
+    }
     // A failure on the old network (no DNS, port 22 blocked) says nothing about the new one.
     // A rejected login (permanent) stays blocked: it does not depend on the network.
     if (!sshPermanent) {
@@ -684,7 +715,7 @@ async function serve({ keepAliveProxy = false } = {}) {
         const retry = Math.max(1, Math.ceil((sshBlockedUntil - Date.now()) / 1000));
         const last = sshLastError ? ` Last error: ${sshLastError.replace(/\.+$/, "")}.` : "";
         const fix = sshPermanent
-          ? ` Fix the SSH setup (test with: ssh -o BatchMode=yes ${SSH_HOST} echo OK), then run 'idun off' and 'idun on' to retry now.`
+          ? ` Fix the SSH setup (test with: ssh -o BatchMode=yes ${SSH_HOST} echo OK), then ${keepAliveProxy ? "restart the proxy through its service" : "run 'idun restart'"} to retry now.`
           : "";
         sendProxyError(
           res,
@@ -953,6 +984,8 @@ function restartHint(mode) {
   return "Restart it the way it was started (see README, Updating).";
 }
 
+const modelCount = (n) => (n === null ? "no model list" : `${n} models`);
+
 async function status() {
   const pid = readPid();
   const listening = await portOpen(LOCAL_HTTP_PORT, "127.0.0.1", 500);
@@ -961,7 +994,7 @@ async function status() {
     const d = await fetchModels({ local: false, timeoutMs: 3500 });
     console.log("IDUN proxy:  off");
     if (d.status === 200) {
-      console.log(`Direct API:  OK (${d.models} models, on NTNU network/VPN)`);
+      console.log(`Direct API:  OK (${modelCount(d.models)}, on NTNU network/VPN)`);
       console.log(`Tip:         Run 'idun on' so local tools can connect on 127.0.0.1:${LOCAL_HTTP_PORT}.`);
     } else if (d.status) {
       console.log(`Direct API:  reachable (HTTP ${d.status}${apiKey() ? "" : `, ${keyHint()}`})`);
@@ -1000,7 +1033,7 @@ async function status() {
     console.log(`Proxy API:   failed (${r.error})`);
   } else if (r.status === 200) {
     console.log(`Route:       ${r.route}`);
-    console.log(`Proxy API:   OK (${r.models ?? "no model list"}${r.models === null ? "" : " models"})`);
+    console.log(`Proxy API:   OK (${modelCount(r.models)})`);
   } else {
     console.log(`Route:       ${r.route}`);
     console.log(`Proxy API:   HTTP ${r.status}${apiKey() ? "" : ` (${keyHint()})`}`);

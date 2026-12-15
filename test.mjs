@@ -300,6 +300,12 @@ const srv = mode === "echo" || mode === "vanish"
   ? require("https").createServer({ key: fs.readFileSync(process.env.FAKE_TLS_KEY), cert: fs.readFileSync(process.env.FAKE_TLS_CERT) }, (req, res) => {
       if (process.env.FAKE_UPSTREAM_LOG) fs.appendFileSync(process.env.FAKE_UPSTREAM_LOG, req.method + " " + req.url + "\\n");
       if (req.url === "/v1/reset") return req.socket.destroy();
+      if (req.url === "/v1/long") {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        let n = 0;
+        const t = setInterval(() => { res.write("data: tick" + n + "\\n\\n"); if (++n === 12) { clearInterval(t); res.end("data: [DONE]\\n\\n"); } }, 400);
+        return;
+      }
       if (req.url === "/v1/slow") {
         res.writeHead(200, { "content-type": "text/event-stream" });
         res.write("data: chunk1\\n\\n");
@@ -319,6 +325,10 @@ const srv = mode === "echo" || mode === "vanish"
     })
   : net.createServer((c) => { if (mode === "dead") c.destroy(); else held.push(c); });
 srv.on("error", () => process.exit(255));
+// FAKE_SSH_DEAD_FILE holding this pid: the ssh transport died (e.g. in a sleep); channels fail
+if (process.env.FAKE_SSH_DEAD_FILE) srv.prependListener("connection", (sock) => {
+  try { if (fs.readFileSync(process.env.FAKE_SSH_DEAD_FILE, "utf8").trim() === String(process.pid)) sock.destroy(); } catch {}
+});
 setTimeout(() => srv.listen(port, "127.0.0.1"), Number(process.env.FAKE_SSH_DELAY_MS || 0));
 // "vanish": the forward stops listening while ssh itself keeps running.
 if (mode === "vanish") { setTimeout(() => srv.close(), 1500); setInterval(() => {}, 1000); }
@@ -737,6 +747,17 @@ async function placesEnv() {
     assert.equal(r.status, 0, "openssl made a test certificate");
   }
   const idun = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (req, res) => {
+    if (req.url === "/v1/long") {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      let n = 0;
+      const t = setInterval(() => { res.write(`data: tick${n}\n\n`); if (++n === 12) { clearInterval(t); res.end("data: [DONE]\n\n"); } }, 400);
+      return;
+    }
+    if (place.direct === "truncated") {
+      res.writeHead(200, { "content-type": "application/json", "content-length": "200" });
+      res.write('{"data":[{"id":"direct-mo');
+      return setTimeout(() => req.socket.destroy(), 100);
+    }
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ data: [{ id: "direct-model" }] }));
   });
@@ -745,7 +766,7 @@ async function placesEnv() {
     res.end();
   });
   // What llm.hpc.ntnu.no:443 looks like from here: ok (campus), blackhole (home: packets
-  // dropped), portal (cafe wifi hijacking HTTPS), refused (hotspot).
+  // dropped), portal (cafe wifi hijacking HTTPS), refused (hotspot), truncated (answers break off).
   const place = { direct: "ok" };
   const stalled = [];
   const pipes = [];
@@ -767,9 +788,21 @@ async function placesEnv() {
     NODE_EXTRA_CA_CERTS: cert,
     IDUN_TEST_DIRECT: `127.0.0.1:${front.address().port}`,
     IDUN_TEST_NETWORK_FILE: netFile,
+    FAKE_SSH_DEAD_FILE: path.join(f.dir, "dead-ssh"),
   });
+  const logFile = path.join(f.dir, ".idun-tunnel", "tunnel.log");
   return {
     ...f,
+    // Waits until the proxy has logged a line matching re (after `from` characters of the log)
+    async waitForLog(re, from = 0, timeoutMs = 10_000) {
+      for (const end = Date.now() + timeoutMs; Date.now() < end; await sleep(100)) {
+        try { if (re.test(fs.readFileSync(logFile, "utf8").slice(from))) return true; } catch {}
+      }
+      return false;
+    },
+    logLength: () => { try { return fs.readFileSync(logFile, "utf8").length; } catch { return 0; } },
+    // Only the network marker changes (a VPN or Tailscale address appears): IDUN stays reachable
+    addAddress(name) { fs.writeFileSync(netFile, name); },
     // A real network switch gives no reset: open connections just go silent.
     goTo(name, direct, sshMode = "echo") {
       place.direct = direct;
@@ -862,9 +895,12 @@ test("a failure on one network does not block the tunnel on the next", placesOnl
     const blocked = await send(f.port, { method: "GET", urlPath: "/v1/models" });
     assert.equal(blocked.status, 503);
     assert.match(blocked.body, /port 22: Operation timed out/);
-    // A hotspot refuses the direct route at once, so this runs well inside the 5 s backoff
+    const blockedAt = Date.now();
+    // A hotspot refuses the direct route at once, so this runs inside the 5 s backoff
+    const from = f.logLength();
     f.goTo("hotspot", "refused");
-    await sleep(3500); // the proxy notices the switch within 3 s
+    assert.ok(await f.waitForLog(/network changed/, from), "the proxy noticed the switch");
+    assert.ok(Date.now() - blockedAt < 4500, "the backoff would have run out anyway; the test proves nothing");
     const hotspot = await send(f.port, { method: "GET", urlPath: "/v1/models", timeoutMs: 15_000 });
     assert.equal(hotspot.status, 200, JSON.stringify(hotspot));
     assert.equal(hotspot.headers["x-idun-route"], "ssh-tunnel");
@@ -884,9 +920,11 @@ test("after a sleep the tunnel is restarted instead of left half-dead", { skip: 
     assert.equal(f.spawns().length, 1);
     // SIGSTOP freezes the proxy's timers like a laptop sleep; its clock jumps on wake
     process.kill(child.pid, "SIGSTOP");
+    fs.writeFileSync(f.env.FAKE_SSH_DEAD_FILE, String(f.spawns()[0])); // its transport died meanwhile
     await sleep(16_000);
+    const from = f.logLength();
     process.kill(child.pid, "SIGCONT");
-    await sleep(1000);
+    assert.ok(await f.waitForLog(/tunnel broken: network changed/, from), "the dead tunnel was restarted");
     const r = await send(f.port, { method: "GET", urlPath: "/v1/models", timeoutMs: 15_000 });
     assert.equal(r.status, 200, JSON.stringify(r));
     assert.equal(f.spawns().length, 2, "a fresh ssh after waking");
@@ -922,6 +960,65 @@ test("commands in odd orders keep one proxy and clean state", placesOnly, async 
     assert.match((await seq(["status"])).out, /IDUN proxy:\s+off/);
     const left = fs.readdirSync(path.join(f.dir, ".idun-tunnel")).filter((n) => n.includes(f.port));
     assert.deepEqual(left, [], "no pid or run files left behind");
+  } finally {
+    f.close();
+    cleanup(f);
+  }
+});
+
+test("a healthy stream keeps running when only an address is added (VPN, Tailscale, Docker)", placesOnly, async () => {
+  for (const [place, direct, route] of [["campus", "ok", "direct"], ["home", "blackhole", "ssh-tunnel"]]) {
+    const f = await placesEnv();
+    f.goTo(place, direct);
+    let child;
+    try {
+      child = await startServe(f);
+      assert.equal((await send(f.port, { method: "GET", urlPath: "/v1/models" })).headers["x-idun-route"], route);
+      const from = f.logLength();
+      const stream = send(f.port, { method: "GET", urlPath: "/v1/long", timeoutMs: 15_000 }); // 4.8 s
+      await sleep(300);
+      f.addAddress(`${place}+tailscale`);
+      assert.ok(await f.waitForLog(/network changed/, from), "the proxy noticed the change");
+      const done = await stream;
+      assert.equal(done.status, 200, `${route}: ${JSON.stringify(done)}`);
+      assert.match(done.body, /tick11[\s\S]*\[DONE\]/, `${route}: stream was cut`);
+      assert.equal(f.spawns().length, route === "ssh-tunnel" ? 1 : 0, `${route}: ssh was restarted`);
+    } finally {
+      f.close();
+      cleanup(f, child);
+    }
+  }
+});
+
+test("a rejected ssh login stays blocked after a network switch", placesOnly, async () => {
+  const f = await placesEnv();
+  f.goTo("home", "blackhole", "denied");
+  let child;
+  try {
+    child = await startServe(f);
+    const first = await send(f.port, { method: "GET", urlPath: "/v1/models" });
+    assert.equal(first.status, 503);
+    const from = f.logLength();
+    f.goTo("hotspot", "refused", "denied");
+    assert.ok(await f.waitForLog(/network changed/, from));
+    const again = await send(f.port, { method: "GET", urlPath: "/v1/models" });
+    assert.equal(again.status, 503);
+    assert.ok(Number(again.headers["retry-after"]) > 60, "still the long block for a rejected login");
+    assert.match(again.body, /run 'idun restart' to retry now/);
+    assert.equal(f.spawns().length, 1, "no new login attempt");
+  } finally {
+    f.close();
+    cleanup(f, child);
+  }
+});
+
+test("models reports an answer that breaks off instead of exiting silently", placesOnly, async () => {
+  const f = await placesEnv();
+  f.goTo("campus", "truncated");
+  try {
+    const r = await runAsync(["models"], { ...f.env, IDUN_API_KEY: "sk-test" });
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, /closed before the answer was complete|aborted/);
   } finally {
     f.close();
     cleanup(f);
