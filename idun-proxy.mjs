@@ -29,6 +29,9 @@ const SSH_HOST = process.env.IDUN_SSH_HOST || "ntnu";
 const REMOTE_HOST = process.env.IDUN_TEST_REMOTE_HOST || "llm.hpc.ntnu.no";
 // IDUN_TEST_DIRECT ("host:port") is only for test.mjs: where the direct route connects (simulates
 // being on campus). TLS is still verified for REMOTE_HOST.
+// IDUN_TEST_SSH is only for test.mjs: a fake ssh script, run with node (Windows cannot run a
+// script named "ssh" from PATH).
+const SSH_COMMAND = process.env.IDUN_TEST_SSH ? [process.execPath, process.env.IDUN_TEST_SSH] : ["ssh"];
 const [DIRECT_HOST, DIRECT_PORT] = process.env.IDUN_TEST_DIRECT
   ? [process.env.IDUN_TEST_DIRECT.split(":")[0], Number(process.env.IDUN_TEST_DIRECT.split(":")[1])]
   : [REMOTE_HOST, 443];
@@ -485,8 +488,9 @@ async function serve({ keepAliveProxy = false } = {}) {
       }
       log(`starting ssh tunnel via ${SSH_HOST}`);
       const proc = spawn(
-        "ssh",
+        SSH_COMMAND[0],
         [
+          ...SSH_COMMAND.slice(1),
           "-N",
           "-o", "BatchMode=yes",
           "-o", "StrictHostKeyChecking=accept-new",

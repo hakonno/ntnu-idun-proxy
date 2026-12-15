@@ -279,8 +279,8 @@ test("refuses to send IDUN_API_KEY to an unknown listener on the port", async ()
 });
 
 // ---------- SSH tunnel hardening (fake ssh, simulated off-campus; never touches NTNU) ----------
-// The fake ssh is a Node script on PATH, so these tests run on macOS/Linux only.
-const posixOnly = { skip: process.platform === "win32" ? "fake ssh needs a POSIX shebang" : false };
+// The fake ssh is a Node script; IDUN_TEST_SSH makes the proxy run it with node on every OS.
+const posixOnly = { skip: process.platform === "win32" ? "needs POSIX (symlinks, SIGSTOP)" : false };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const FAKE_SSH = `#!/usr/bin/env node
@@ -342,6 +342,7 @@ function fakeSshEnv(mode) {
       PATH: `${bin}${path.delimiter}${process.env.PATH}`,
       IDUN_LOCAL_PORT: port,
       IDUN_SSH_HOST: "fake-ntnu",
+      IDUN_TEST_SSH: path.join(bin, "ssh"),
       IDUN_TEST_REMOTE_HOST: "unreachable.invalid",
       IDUN_API_KEY: "",
       FAKE_SSH_LOG: path.join(dir, "ssh.log"),
@@ -418,7 +419,7 @@ test("a proxy started through the idun link is recognised by status and off", po
   }
 });
 
-test("SSH auth failure: one login attempt, then 503 + Retry-After instead of a retry storm", posixOnly, async () => {
+test("SSH auth failure: one login attempt, then 503 + Retry-After instead of a retry storm", async () => {
   const f = fakeSshEnv("denied");
   let child;
   try {
@@ -437,7 +438,7 @@ test("SSH auth failure: one login attempt, then 503 + Retry-After instead of a r
   }
 });
 
-test("transient SSH failure: short exponential backoff", posixOnly, async () => {
+test("transient SSH failure: short exponential backoff", async () => {
   const f = fakeSshEnv("timeout");
   let child;
   try {
@@ -452,7 +453,7 @@ test("transient SSH failure: short exponential backoff", posixOnly, async () => 
   }
 });
 
-test("ssh that prints a fatal error but keeps running fails fast and is stopped", posixOnly, async () => {
+test("ssh that prints a fatal error but keeps running fails fast and is stopped", async () => {
   const f = fakeSshEnv("hangerror");
   let child;
   try {
@@ -470,7 +471,7 @@ test("ssh that prints a fatal error but keeps running fails fast and is stopped"
   }
 });
 
-test("broken tunnel is stopped at once and not re-spawned per request", posixOnly, async () => {
+test("broken tunnel is stopped at once and not re-spawned per request", async () => {
   const f = fakeSshEnv("dead");
   let child;
   try {
@@ -488,7 +489,9 @@ test("broken tunnel is stopped at once and not re-spawned per request", posixOnl
   }
 });
 
-test("ssh left behind by a killed proxy is cleaned up by 'off'", posixOnly, async () => {
+// On Windows, Node (libuv) puts child processes in a job that ends them with their parent, so a
+// killed proxy cannot leave its ssh behind there.
+test("ssh left behind by a killed proxy is cleaned up by 'off'", { skip: process.platform === "win32" && "Windows ends ssh together with the proxy" }, async () => {
   const f = fakeSshEnv("hold");
   let child;
   try {
@@ -512,7 +515,8 @@ test("ssh left behind by a killed proxy is cleaned up by 'off'", posixOnly, asyn
 
 // ---------- request rewriting (fake ssh serves a local TLS echo server as "IDUN") ----------
 const hasOpenssl = spawnSync("openssl", ["version"]).status === 0;
-const echoOnly = { skip: posixOnly.skip || (!hasOpenssl && "needs openssl to make a test certificate") };
+// In CI a missing openssl must fail these tests, not silently skip them.
+const echoOnly = { skip: !hasOpenssl && !process.env.CI && "needs openssl to make a test certificate" };
 
 function echoEnv(mode = "echo") {
   const f = fakeSshEnv(mode);
@@ -648,7 +652,7 @@ test("aborted requests never reach IDUN, and a dropped stream ends the client re
   }
 });
 
-test("OpenSSH's two-line auth failure is still treated as permanent", posixOnly, async () => {
+test("OpenSSH's two-line auth failure is still treated as permanent", async () => {
   const f = fakeSshEnv("toomany");
   let child;
   try {
@@ -852,7 +856,7 @@ test("a failure on one network does not block the tunnel on the next", placesOnl
   }
 });
 
-test("after a sleep the tunnel is restarted instead of left half-dead", placesOnly, async () => {
+test("after a sleep the tunnel is restarted instead of left half-dead", { skip: posixOnly.skip || placesOnly.skip }, async () => {
   const f = await placesEnv();
   f.goTo("home", "blackhole");
   let child;
