@@ -32,7 +32,7 @@ Paste this into your local AI coding agent:
 
 ## Quick manual setup
 
-1. **Prerequisites check:** Verify you have Node.js >= 18 (LTS recommended), Git, and OpenSSH Client (`node -v`, `git --version`, `ssh -V`).
+1. **Prerequisites check:** Verify you have Node.js, Git, and OpenSSH Client (`node -v`, `git --version`, `ssh -V`). Use a supported Node.js LTS, such as 22 or 24. The tool still runs on Node.js 18 and 20, which no longer get security updates.
    - Need an API key? First read [NTNU's official IDUN LLM API guidelines](https://www.hpc.ntnu.no/idun/documentation/ai-coding-assistant-and-large-language-models-llms-on-idun/), then request one at [ai.hpc.ntnu.no/api-key](https://ai.hpc.ntnu.no/api-key) (arrives by NTNU email). *(On campus / NTNU VPN only? You can also point clients directly to `https://llm.hpc.ntnu.no/v1` without SSH.)*
 2. **Clone this repository:**
    ```bash
@@ -101,7 +101,7 @@ Paste this into your local AI coding agent:
 - `node idun-proxy.mjs restart` — restart a proxy started with `on`, so it runs the code now on disk
 - `node idun-proxy.mjs proxy` — always-on mode for LaunchAgent / systemd / Task Scheduler (closes SSH tunnel after 3h idle while keeping the proxy listening)
 - `node idun-proxy.mjs --version` — print the version
-- `node idun-proxy.mjs help` — list the commands. When a command itself fails (for example `off` cannot stop the proxy, or an unknown command), it writes to stderr and exits non-zero. `status` and `on` report the state they find (such as `Proxy API: HTTP 503`) on stdout and exit 0
+- `node idun-proxy.mjs help` — list the commands. When a command itself fails (for example the proxy cannot start, `off` cannot stop it, or an unknown command), it writes to stderr and exits non-zero. A completed `status` reports what it finds (such as `Proxy API: HTTP 503`) on stdout and exits 0. AGENTS.md lists which parts of the `status` output scripts can rely on
 
 ## Configuration (optional env vars)
 
@@ -136,6 +136,17 @@ To hear about new versions, use **Watch → Custom → Releases** on the [GitHub
 - **Official IDUN LLM API docs:** https://www.hpc.ntnu.no/idun/documentation/ai-coding-assistant-and-large-language-models-llms-on-idun/
 - **Web chat (Open WebUI):** https://chat.hpc.ntnu.no
 - **Data privacy:** NTNU states that data does not leave the NTNU network and that API calls are not stored ([IDUN LLM docs](https://www.hpc.ntnu.no/idun/documentation/ai-coding-assistant-and-large-language-models-llms-on-idun/)). NTNU's [AI policy](https://i.ntnu.no/wiki/-/wiki/English/Use%20of%20ICT%20tools%20with%20generative%20artificial%20intelligence%20at%20NTNU%20-%20policy) still applies: personal or protected data needs approval. IDUN LLM is not one of NTNU's listed approved AI tools, so check what data classification you may use.
+
+## Reusing this for your university
+
+Many universities offer an LLM API that only answers from their own network, with SSH access to a login node. If yours is an OpenAI-compatible HTTPS API on port 443 with `/v1/models`, and SSH port forwarding works on its login node, you can fork this repo and change:
+
+- `REMOTE_HOST` (the API host) and the default SSH alias (`ntnu`) at the top of `idun-proxy.mjs`
+- `ISSUES_URL`, the `usage` and `stats` links at the bottom, and messages that name NTNU
+- whether you need the `"tools": []` workaround (it fixes a bug in the vLLM version behind IDUN)
+- the local port, if `18443` is taken
+
+If you rename `idun-proxy.mjs`, also change the name in the process checks (`isOurProcess`) and in `test.mjs`. Run the tests on Node 22 or 24 (`node --test test.mjs`); they use local fixtures and placeholder hosts, not a real API. Please keep the safety rules: verify TLS for the real API host, never retry a failing SSH login in a loop, and never send the API key to a process you did not start.
 
 ## Support
 

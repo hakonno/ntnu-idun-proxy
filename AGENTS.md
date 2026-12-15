@@ -30,7 +30,7 @@ Ask whether the user is a student or an employee: students use `login.stud.ntnu.
   - **Windows (PowerShell):** `Get-Content "$env:USERPROFILE\.ssh\id_ed25519_ntnu.pub" | ssh <user>@<login-host> "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"`
 - **Host alias:** If there is no `Host ntnu` block, add one (`Hostname <login-host>`, `User <user>`, `IdentityFile ~/.ssh/id_ed25519_ntnu`, `IdentitiesOnly yes`, `ServerAliveInterval 30`, `ServerAliveCountMax 3`, `ExitOnForwardFailure yes`). If `Host ntnu` already exists and works for NTNU login, reuse it. If it exists but is used for something else, do **not** edit it: add `Host ntnu-idun` instead and set `IDUN_SSH_HOST=ntnu-idun` wherever the proxy runs (shell profile and the always-on service).
 - Verify with `ssh -o BatchMode=yes <alias> echo OK`. *(If the user sets a passphrase on the key, remind them to load it into `ssh-agent` so `BatchMode=yes` works.)*
-- Do not retry failing logins in a loop: NTNU's login nodes penalise repeated failed logins from the same IP.
+- Do not retry failed SSH logins in a loop: each attempt is a real login on NTNU's shared login nodes. Check the network connection, the username, that the key is authorized and that its passphrase is loaded in `ssh-agent`, then test once more.
 
 ### 3. API key
 Ask if the user already has an IDUN API key.
@@ -43,16 +43,35 @@ Ask if the user already has an IDUN API key.
 
 ### 4. Install `idun` command
 - **macOS/Linux:** Symlink `idun-proxy.mjs` to `~/.local/bin/idun` (`chmod +x`) and ensure `~/.local/bin` is in `PATH`. If an older `idun` exists, show what it points to and ask before replacing it.
-- **Windows:** Create `%USERPROFILE%\.local\bin\idun.cmd` containing `@echo off` and `node "<abs-path>\idun-proxy.mjs" %*`, and ensure `%USERPROFILE%\.local\bin` is in user `PATH`.
+- **Windows:** Create `%USERPROFILE%\.local\bin\idun.cmd` containing `@echo off` and `node "<abs-path>\idun-proxy.mjs" %*`, and ensure `%USERPROFILE%\.local\bin` is in user `PATH`. Win32-OpenSSH gives ssh sessions only the machine `PATH`, so `idun` is not found when the user logs in over SSH. If they do that, offer (ask first, back up the profile) this line for the PowerShell profile of sshd's shell: `if ($env:SSH_CONNECTION) { $env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User') }`
 
 ### 5. Optional always-on proxy
-Offer to run `idun-proxy.mjs proxy` automatically at login so `127.0.0.1:18443` is always ready (~0% CPU idle; direct on campus, on-demand SSH off campus). If a service for an older copy already exists, offer to point it at this one instead of adding a second.
+Let the user choose; explain both before asking:
+- **On demand (default, no service):** `idun on` starts the proxy, `idun off` stops it, and it stops by itself after `IDUN_IDLE_HOURS` (3) idle hours. Tools fail until the user runs `idun on` again, for example after a reboot.
+- **Always on (service at login):** `127.0.0.1:18443` is always ready (~0% CPU idle; direct on campus, on-demand SSH off campus; only the tunnel closes when idle). In return `idun off` refuses to stop it; the user stops it through the service (`idun off` prints how) or with `idun off --force` until the service starts it again.
+
+If a service for an older copy already exists, offer to point it at this one instead of adding a second.
 - **macOS:** LaunchAgent (`~/Library/LaunchAgents/...plist`).
 - **Linux:** systemd user service (`~/.config/systemd/user/idun-proxy.service`).
-- **Windows:** Scheduled Task at logon (`schtasks` / Task Scheduler) running `node "<abs-path>\idun-proxy.mjs" proxy` hidden.
+- **Windows:** Scheduled Task at logon that starts `node.exe` itself with `"<abs-path>\idun-proxy.mjs" proxy`, logon type S4U ("run whether user is logged on or not", no stored password), so no window opens. Do not wrap it in `conhost --headless`, `cmd` or `powershell`: `schtasks /End` then stops only the wrapper and leaves the proxy running.
 
 ### 6. Configure client or use case
 Using the inventory, ask one concrete question: which installed tool(s) they want to wire IDUN into — or whether they only want the local proxy endpoint (`http://127.0.0.1:18443/v1`) for Python/scripts/prototypes. Always **merge** only the `idun` provider block into existing configs, in the format that file already uses (1.x `provider`/`npm`/`options` if any 1.x is installed or the file uses it; 2.x `providers`/`package`/`settings` only if the file already uses 2.x and only 2.x is installed). Never overwrite the file, and never change the user's existing `model` / `small_model` without asking. `examples/opencode.json` is in the 1.x format that both OpenCode 1.x and 2.x read. Read `docs/clients.md` for client-specific setup/gotchas, or `docs/use-cases.md` for Python/RAG/OCR/batch recipes and NTNU usage limits.
 
 ### 7. Verify
 Run `idun on` (or `idun status`) and confirm `Route: direct` (on campus) or `Route: ssh-tunnel` (off campus) with `Proxy API: OK` (or `HTTP 401` while the user is still waiting for their API key). If it shows `Detail:`, follow the hint there. If it shows `Code: OUTDATED`, the running proxy runs other code than the file on disk; `Code: unknown` means this cannot be verified (e.g. it was started by an older version). In both cases restart it as described in README, Updating (`idun restart`, or through the always-on service). Problems with this tool go to https://github.com/hakonno/ntnu-idun-proxy/issues (not NTNU HPC support).
+
+### Reading `idun status` (stable output)
+From 0.4.0 on (through 0.x), agents and scripts can rely on this: match a known key at the start of a line, split at the first colon, trim the whitespace, and read the first word of the value. Only the keys and first words below (including their punctuation) are stable; everything after the first word is for people and may change. Ignore keys you do not know, and expect any line except `IDUN proxy:` to be missing.
+
+| Key | First word of the value |
+| --- | --- |
+| `IDUN proxy:` | `on` (then `(pid N, 127.0.0.1:PORT` and, when known, `, always-on` or `, on-demand)`), `off`, or `unknown` (another process holds the port, so nothing was sent to it) |
+| `Code:` | `current`, `OUTDATED:` or `unknown` (only while the proxy is on) |
+| `Route:` | `direct`, `ssh-tunnel` or `unknown`: the route this status check's request was sent through, also when it failed with HTTP 502/503. Missing when the proxy is off, belongs to another process, or `Proxy API` is `failed` |
+| `Proxy API:` | `OK` (HTTP 200; then `(N models)`, or `(no model list)`; use `idun models` to check the list), `HTTP` (then the status code) or `failed` (no answer at all) |
+| `Direct API:` | `OK`, `reachable` or `unreachable` (only while the proxy is off) |
+| `Detail:` | optional free text: the proxy's own error message after `Proxy API: HTTP ...` |
+| `Tip:` | optional free text: a suggested next step |
+
+A status check that completes exits 0, even when IDUN cannot be reached: read the lines above. Invalid settings (such as a bad `IDUN_LOCAL_PORT`) exit non-zero. Commands that fail (`on` when the proxy cannot start, `off`, `restart`, `models`, unknown commands) write the reason to stderr and exit non-zero.
