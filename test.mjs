@@ -166,11 +166,87 @@ test("restart leaves an always-on (service) proxy alone and explains what to do"
     // restart must not stop a service-managed proxy: same pid still owns the port
     assert.equal(Number(fs.readFileSync(pidFile, "utf8").trim()), svc.pid);
     const after = run(["status"], env);
-    assert.match(after.stdout, new RegExp(`IDUN proxy:\\s+on \\(pid ${svc.pid},`));
+    assert.match(after.stdout, new RegExp(`IDUN proxy:\\s+on \\(pid ${svc.pid}, 127\\.0\\.0\\.1:${testPort}, always-on\\)`));
   } finally {
     const exited = new Promise((r) => (svc.exitCode !== null ? r() : svc.once("exit", r)));
     svc.kill();
     await exited;
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+// Like run(), but without blocking this process, so it can reap children that `off` stops
+// (a zombie still answers kill(pid, 0)).
+function runAsync(args, env, timeoutMs = 20_000) {
+  return new Promise((resolve) => {
+    const p = spawn(process.execPath, [script, ...args], { env });
+    let stdout = "", stderr = "";
+    p.stdout.on("data", (d) => (stdout += d));
+    p.stderr.on("data", (d) => (stderr += d));
+    const timer = setTimeout(() => p.kill("SIGKILL"), timeoutMs);
+    p.on("close", (status, signal) => { clearTimeout(timer); resolve({ status, signal, stdout, stderr }); });
+  });
+}
+
+const exitedAlready = (c) => c.exitCode !== null || c.signalCode !== null;
+
+test("off leaves an always-on (service) proxy running unless --force is given", async () => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "idun-proxy-svcoff-"));
+  const testPort = String(30440 + Math.floor(Math.random() * 1000));
+  const env = {
+    ...baseEnv,
+    HOME: fakeHome,
+    USERPROFILE: fakeHome,
+    IDUN_LOCAL_PORT: testPort,
+    IDUN_SSH_HOST: "nonexistent-idun-test-host",
+    IDUN_TEST_REMOTE_HOST: "unreachable.invalid", // never contact NTNU from tests
+  };
+  const pidFile = path.join(fakeHome, ".idun-tunnel", `pid-${testPort}`);
+  // Stands in for a LaunchAgent / systemd unit running `proxy`; killing it would only make the
+  // service start it again, so `off` must not touch it.
+  const svc = spawn(process.execPath, [script, "proxy"], { env, stdio: "ignore" });
+  const svcExit = new Promise((r) => svc.once("exit", r));
+  try {
+    let up = false;
+    for (let i = 0; i < 100 && !up && !exitedAlready(svc); i++) {
+      try { up = Number(fs.readFileSync(pidFile, "utf8").trim()) === svc.pid; } catch {}
+      if (!up) await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.ok(up, "service proxy did not start");
+
+    const off = await runAsync(["off"], env);
+    assert.equal(off.status, 1, off.stdout + off.stderr);
+    assert.match(off.stdout, new RegExp(`pid ${svc.pid}\\) runs in always-on mode`));
+    assert.match(off.stdout, /launchctl bootout/);
+    assert.match(off.stdout, /idun off --force/);
+    assert.equal(exitedAlready(svc), false, "off stopped the service proxy");
+    assert.equal(Number(fs.readFileSync(pidFile, "utf8").trim()), svc.pid);
+
+    const forced = await runAsync(["off", "--force"], env);
+    assert.equal(forced.status, 0, forced.stdout + forced.stderr);
+    assert.match(forced.stdout, /^IDUN proxy stopped\.$/m);
+    await svcExit;
+    assert.equal(fs.existsSync(pidFile), false, "pid file removed");
+  } finally {
+    if (!exitedAlready(svc)) { svc.kill("SIGKILL"); await svcExit; }
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test("a closed stdout pipe (idun status | head -1) ends quietly", async () => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "idun-proxy-epipe-"));
+  try {
+    const env = { ...baseEnv, HOME: fakeHome, USERPROFILE: fakeHome, IDUN_LOCAL_PORT: String(30440 + Math.floor(Math.random() * 1000)), IDUN_TEST_REMOTE_HOST: "unreachable.invalid" };
+    const r = await new Promise((resolve) => {
+      const p = spawn(process.execPath, [script, "status"], { env });
+      p.stdout.destroy(); // the reader is gone before status writes its first line
+      let stderr = "";
+      p.stderr.on("data", (d) => (stderr += d));
+      p.on("close", (status) => resolve({ status, stderr }));
+    });
+    assert.equal(r.stderr, "");
+    assert.equal(r.status, 0);
+  } finally {
     fs.rmSync(fakeHome, { recursive: true, force: true });
   }
 });
@@ -328,7 +404,7 @@ test("a proxy started through the idun link is recognised by status and off", po
     assert.match(st.stdout, new RegExp(`IDUN proxy:\\s+on \\(pid ${svc.pid},`), st.stdout);
     // Async, so this test process can reap its stopped child (a zombie still answers kill(pid, 0)).
     const offOut = await new Promise((r) => {
-      const p = spawn(process.execPath, [script, "off"], { env: f.env });
+      const p = spawn(process.execPath, [script, "off", "--force"], { env: f.env });
       let out = "";
       p.stdout.on("data", (d) => (out += d));
       p.on("close", () => r(out));

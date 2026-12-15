@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Smart local proxy & on-demand SSH tunnel for the NTNU IDUN LLM API (https://llm.hpc.ntnu.no).
 //
-// Usage: node idun-proxy.mjs on | off | restart | status | models | usage | stats | proxy | --version
+// Usage: node idun-proxy.mjs on | off [--force] | restart | status | models | usage | stats | proxy | --version
 //
 // Environment variables (optional):
 //   IDUN_SSH_HOST   SSH host alias in ~/.ssh/config (default: "ntnu")
@@ -783,7 +783,7 @@ Restart it through that service, so it is not started twice:
   macOS (LaunchAgent): launchctl kickstart -k gui/$(id -u)/<your LaunchAgent label>
   Linux (systemd):     systemctl --user restart idun-proxy
   Windows (task):      schtasks /End /TN "<task name>" then schtasks /Run /TN "<task name>"
-If you started it by hand, stop it with 'idun off' and start it again the same way.`;
+If you started it by hand, stop it with 'idun off --force' and start it again the same way.`;
 
 // Restarts an on-demand proxy so it runs the code now on disk (e.g. after a git pull). An
 // always-on proxy belongs to a service manager we cannot identify for sure, so it is left alone.
@@ -851,12 +851,19 @@ async function stopProxy(pid) {
   return { ok: true };
 }
 
-async function off() {
+async function off({ force = false } = {}) {
   const pid = readPid();
   if (!pid) {
     console.log("IDUN proxy is not running.");
     const orphan = killOrphanSsh();
     if (orphan) console.log(`Stopped a leftover SSH tunnel (pid ${orphan}).`);
+    return;
+  }
+  // An always-on proxy is normally kept alive by a service (LaunchAgent KeepAlive, systemd
+  // Restart=), which starts it again right away: stopping it would only cut running requests.
+  if (runMode(pid) === "proxy" && !force) {
+    console.log(`The IDUN proxy (pid ${pid}) runs in always-on mode, usually started by a service that would start it again at once.\n${SERVICE_STOP_HELP}`);
+    process.exitCode = 1;
     return;
   }
   const r = await stopProxy(pid);
@@ -868,6 +875,13 @@ async function off() {
   console.log("IDUN proxy stopped.");
 }
 
+const SERVICE_STOP_HELP = `To turn it off, stop that service (it starts again at your next login):
+  macOS (LaunchAgent): launchctl bootout gui/$(id -u)/<your LaunchAgent label>
+  Linux (systemd):     systemctl --user stop idun-proxy
+  Windows (task):      schtasks /End /TN "<task name>"
+If you started it by hand, run 'idun off --force'.
+You do not need to turn it off on campus: it connects directly there.`;
+
 // How the running proxy was started: from its run info, else from its command line.
 function runMode(pid) {
   const run = readRunInfo(pid);
@@ -876,8 +890,7 @@ function runMode(pid) {
   return m ? m[1] : null;
 }
 
-function restartHint(pid) {
-  const mode = runMode(pid);
+function restartHint(mode) {
   if (mode === "serve") return "Run 'idun restart'.";
   if (mode === "proxy") return "Restart it through the service that runs it (see README, Updating).";
   return "Restart it the way it was started (see README, Updating).";
@@ -908,7 +921,8 @@ async function status() {
     return;
   }
 
-  console.log(`IDUN proxy:  on (pid ${pid}, 127.0.0.1:${LOCAL_HTTP_PORT})`);
+  const mode = runMode(pid);
+  console.log(`IDUN proxy:  on (pid ${pid}, 127.0.0.1:${LOCAL_HTTP_PORT}${{ proxy: ", always-on", serve: ", on-demand" }[mode] || ""})`);
   // Before the API check, so it shows even when the upstream hangs.
   const fresh = codeFreshness(pid);
   if (fresh.state === "current") {
@@ -917,11 +931,11 @@ async function status() {
     const where = fresh.run.script && fresh.run.script !== selfPath ? ` from ${fresh.run.script}` : "";
     console.log(
       `Code:        OUTDATED: the running ntnu-idun-proxy (${fresh.run.version}${where}, started ${fresh.run.startedAt}) ` +
-        `differs from the file on disk (${VERSION}). ${restartHint(pid)}`,
+        `differs from the file on disk (${VERSION}). ${restartHint(mode)}`,
     );
   } else {
     console.log(
-      `Code:        unknown (cannot verify which code the running process runs, e.g. it was started by an older version). ${restartHint(pid)}`,
+      `Code:        unknown (cannot verify which code the running process runs, e.g. it was started by an older version). ${restartHint(mode)}`,
     );
   }
   const r = await fetchModels({ local: true, timeoutMs: LOCAL_API_TIMEOUT_MS });
@@ -967,15 +981,18 @@ async function listModels() {
   for (const id of ids) console.log(`  ${id}`);
 }
 
+// `idun status | head -1` closes the pipe early: end quietly instead of crashing with a stack trace
+process.stdout.on("error", (e) => { if (e.code === "EPIPE") process.exit(process.exitCode ?? 0); else throw e; });
+
 const cmd = process.argv[2] || "status";
 if (cmd === "--version" || cmd === "-v" || cmd === "version") console.log(`idun-proxy ${VERSION}`);
 else if (cmd === "serve") serve({ keepAliveProxy: false });
 else if (cmd === "proxy") serve({ keepAliveProxy: true });
 else if (cmd === "on") on();
-else if (cmd === "off") off();
+else if (cmd === "off") off({ force: process.argv.slice(3).some((a) => a === "--force" || a === "-f") });
 else if (cmd === "restart") restart();
 else if (cmd === "status") status();
 else if (cmd === "models") listModels();
 else if (cmd === "usage" || cmd === "dashboard") openUrl("https://ai.hpc.ntnu.no/api-key/dashboard");
 else if (cmd === "stats") openUrl("https://ai.hpc.ntnu.no/stats");
-else console.log("Usage: idun on | off | restart | status | models | usage | stats | proxy | --version");
+else console.log("Usage: idun on | off [--force] | restart | status | models | usage | stats | proxy | --version");
