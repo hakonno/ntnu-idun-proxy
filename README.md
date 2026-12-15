@@ -32,7 +32,7 @@ Paste this into your local AI coding agent:
 
 ## Quick manual setup
 
-1. **Prerequisites check:** Verify you have Node.js >= 18 (LTS recommended), Git, and OpenSSH Client (`node -v`, `git --version`, `ssh -V`).
+1. **Prerequisites check:** Verify you have Node.js, Git, and OpenSSH Client (`node -v`, `git --version`, `ssh -V`). Use a supported Node.js LTS (22 or 24). The tool still runs on Node.js 18 and 20, which no longer get security updates.
    - Need an API key? First read [NTNU's official IDUN LLM API guidelines](https://www.hpc.ntnu.no/idun/documentation/ai-coding-assistant-and-large-language-models-llms-on-idun/), then request one at [ai.hpc.ntnu.no/api-key](https://ai.hpc.ntnu.no/api-key) (arrives by NTNU email). *(On campus / NTNU VPN only? You can also point clients directly to `https://llm.hpc.ntnu.no/v1` without SSH.)*
 2. **Clone this repository:**
    ```bash
@@ -136,6 +136,10 @@ To hear about new versions, use **Watch → Custom → Releases** on the [GitHub
 - **Official IDUN LLM API docs:** https://www.hpc.ntnu.no/idun/documentation/ai-coding-assistant-and-large-language-models-llms-on-idun/
 - **Web chat (Open WebUI):** https://chat.hpc.ntnu.no
 - **Data privacy:** NTNU states that data does not leave the NTNU network and that API calls are not stored ([IDUN LLM docs](https://www.hpc.ntnu.no/idun/documentation/ai-coding-assistant-and-large-language-models-llms-on-idun/)). NTNU's [AI policy](https://i.ntnu.no/wiki/-/wiki/English/Use%20of%20ICT%20tools%20with%20generative%20artificial%20intelligence%20at%20NTNU%20-%20policy) still applies: personal or protected data needs approval. IDUN LLM is not one of NTNU's listed approved AI tools, so check what data classification you may use.
+
+## Reusing this for your university
+
+Many universities offer an LLM API that only answers from their own network, with SSH access to a login node. This tool is NTNU-specific only in a few constants at the top of `idun-proxy.mjs`: the API host (`llm.hpc.ntnu.no`), the default SSH alias (`ntnu`, or `IDUN_SSH_HOST`), the local port (`18443`, or `IDUN_LOCAL_PORT`) and the links to NTNU pages. To reuse it, fork the repo, change those, and keep the tests passing (`node --test test.mjs`; they never contact a real server). Please keep the safety rules: verify TLS for the real API host, never retry a failing SSH login in a loop, and never send the API key to a process you did not start.
 
 ## Support
 

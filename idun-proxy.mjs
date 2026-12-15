@@ -23,7 +23,7 @@ import path from "node:path";
 import { pipeline } from "node:stream";
 import { fileURLToPath } from "node:url";
 
-const VERSION = "0.3.3";
+const VERSION = "0.4.0";
 const SSH_HOST = process.env.IDUN_SSH_HOST || "ntnu";
 // IDUN_TEST_REMOTE_HOST is only for test.mjs (simulates being off campus); not a user setting.
 const REMOTE_HOST = process.env.IDUN_TEST_REMOTE_HOST || "llm.hpc.ntnu.no";
@@ -100,9 +100,12 @@ function isLocalHost(hostHeader) {
   return name === "127.0.0.1" || name === "localhost" || name === "[::1]";
 }
 
-// IDUN's LiteLLM gateway rejects `"tools": []` on /v1/chat/completions with HTTP 400 (some agents
-// send it when every tool is disabled). Dropping the empty list (and the tool options that are
-// meaningless without tools) gives the same meaning and a working request.
+// IDUN rejects `"tools": []` on /v1/chat/completions with HTTP 400 (some agents send it when every
+// tool is disabled). The 400 comes from vLLM behind IDUN's LiteLLM gateway: vLLM PR #39780
+// (merged 2026-04-16) started rejecting an empty list, and PR #65547 (merged 2026-11-04) accepts
+// it again. Until IDUN runs a vLLM with that fix, dropping the empty list (and the tool options that
+// are meaningless without tools) gives the same meaning and a working request; afterwards it is
+// harmless.
 const MAX_REWRITE_BYTES = 4 * 1024 * 1024;
 function wantsBodyRewrite(req) {
   return (

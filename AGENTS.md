@@ -30,7 +30,7 @@ Ask whether the user is a student or an employee: students use `login.stud.ntnu.
   - **Windows (PowerShell):** `Get-Content "$env:USERPROFILE\.ssh\id_ed25519_ntnu.pub" | ssh <user>@<login-host> "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"`
 - **Host alias:** If there is no `Host ntnu` block, add one (`Hostname <login-host>`, `User <user>`, `IdentityFile ~/.ssh/id_ed25519_ntnu`, `IdentitiesOnly yes`, `ServerAliveInterval 30`, `ServerAliveCountMax 3`, `ExitOnForwardFailure yes`). If `Host ntnu` already exists and works for NTNU login, reuse it. If it exists but is used for something else, do **not** edit it: add `Host ntnu-idun` instead and set `IDUN_SSH_HOST=ntnu-idun` wherever the proxy runs (shell profile and the always-on service).
 - Verify with `ssh -o BatchMode=yes <alias> echo OK`. *(If the user sets a passphrase on the key, remind them to load it into `ssh-agent` so `BatchMode=yes` works.)*
-- Do not retry failing logins in a loop: NTNU's login nodes penalise repeated failed logins from the same IP.
+- Do not retry failing logins in a loop: every attempt is a real login on NTNU's shared login nodes, and a failing one will not start working by itself. Fix the cause first (wrong user, key not authorized, passphrase not in `ssh-agent`), then test once.
 
 ### 3. API key
 Ask if the user already has an IDUN API key.
@@ -56,3 +56,18 @@ Using the inventory, ask one concrete question: which installed tool(s) they wan
 
 ### 7. Verify
 Run `idun on` (or `idun status`) and confirm `Route: direct` (on campus) or `Route: ssh-tunnel` (off campus) with `Proxy API: OK` (or `HTTP 401` while the user is still waiting for their API key). If it shows `Detail:`, follow the hint there. If it shows `Code: OUTDATED`, the running proxy runs other code than the file on disk; `Code: unknown` means this cannot be verified (e.g. it was started by an older version). In both cases restart it as described in README, Updating (`idun restart`, or through the always-on service). Problems with this tool go to https://github.com/hakonno/ntnu-idun-proxy/issues (not NTNU HPC support).
+
+### Reading `idun status` (stable output)
+Parse `idun status` by its keys, not by position: each line is `Key:` padded to 13 characters, then the value. These keys and the first word of their values are stable within a major version, so agents and scripts can rely on them:
+
+| Key | First word of the value |
+| --- | --- |
+| `IDUN proxy:` | `on` (then `(pid N, 127.0.0.1:PORT, always-on\|on-demand)`), `off`, or `unknown` (another process holds the port) |
+| `Code:` | `current`, `OUTDATED` or `unknown` (shown only while the proxy is on) |
+| `Route:` | `direct`, `ssh-tunnel` or `unknown` (the route the last answer came through) |
+| `Proxy API:` | `OK` (then `(N models)`), `HTTP` (then the status code) or `failed` |
+| `Direct API:` | `OK`, `reachable` or `unreachable` (shown only while the proxy is off) |
+| `Detail:` | the proxy's own error message, after `Proxy API: HTTP ...` |
+| `Tip:` | a suggested next command, free text |
+
+The text in brackets after the first word is for people and may change. `status` exits 0 and reports what it finds; commands that fail (`off`, `restart`, `models`, unknown commands) write to stderr and exit non-zero.
