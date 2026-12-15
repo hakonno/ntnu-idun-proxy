@@ -101,6 +101,7 @@ Paste this into your local AI coding agent:
 - `node idun-proxy.mjs restart` — restart a proxy started with `on`, so it runs the code now on disk
 - `node idun-proxy.mjs proxy` — always-on mode for LaunchAgent / systemd / Task Scheduler (closes SSH tunnel after 3h idle while keeping the proxy listening)
 - `node idun-proxy.mjs --version` — print the version
+- `node idun-proxy.mjs help` — list the commands. Errors go to stderr with a non-zero exit code, so scripts and agents can check them
 
 ## Configuration (optional env vars)
 

@@ -47,6 +47,7 @@ test("e2e lifecycle (on -> status -> off) in isolated HOME and port", () => {
     // 1. Start proxy
     const onRes = run(["on"], env);
     assert.equal(onRes.status, 0, `on failed: ${onRes.stdout} ${onRes.stderr}`);
+    assert.match(onRes.stdout, /Starting IDUN smart proxy \.\.\. started\.\n/);
     assert.match(onRes.stdout, /IDUN proxy:\s+on/);
 
     // 2. Check status while running
@@ -164,7 +165,7 @@ test("restart leaves an always-on (service) proxy alone and explains what to do"
 
     const res = run(["restart"], env);
     assert.equal(res.status, 1);
-    assert.match(res.stdout, /always-on mode/);
+    assert.match(res.stderr, /always-on mode/); // an error: stderr, exit 1
     // restart must not stop a service-managed proxy: same pid still owns the port
     assert.equal(Number(fs.readFileSync(pidFile, "utf8").trim()), svc.pid);
     const after = run(["status"], env);
@@ -218,9 +219,9 @@ test("off leaves an always-on (service) proxy running unless --force is given", 
 
     const off = await runAsync(["off"], env);
     assert.equal(off.status, 1, off.stdout + off.stderr);
-    assert.match(off.stdout, new RegExp(`pid ${svc.pid}\\) runs in always-on mode`));
-    assert.match(off.stdout, /launchctl bootout/);
-    assert.match(off.stdout, /idun off --force/);
+    assert.match(off.stderr, new RegExp(`pid ${svc.pid}\\) runs in always-on mode`));
+    assert.match(off.stderr, /launchctl bootout/);
+    assert.match(off.stderr, /idun off --force/);
     assert.equal(exitedAlready(svc), false, "off stopped the service proxy");
     assert.equal(Number(fs.readFileSync(pidFile, "utf8").trim()), svc.pid);
 
@@ -431,8 +432,13 @@ test("SSH auth failure: one login attempt, then 503 + Retry-After instead of a r
       assert.equal(r.status, 503);
       assert.match(r.headers["content-type"], /application\/json/);
       assert.ok(Number(r.headers["retry-after"]) > 60, "permanent errors back off for minutes");
-      assert.match(JSON.parse(r.body).error.message, /Permission denied/);
+      assert.match(JSON.parse(r.body).error.message, /Permission denied \(publickey\)\. Fix/); // one period
+      assert.equal(r.headers["x-idun-route"], "ssh-tunnel");
     }
+    // status names the route that failed, instead of "unknown"
+    const st = spawnSync(process.execPath, [script, "status"], { encoding: "utf8", env: f.env });
+    assert.match(st.stdout, /Route:\s+ssh-tunnel\n/, st.stdout);
+    assert.match(st.stdout, /Proxy API:\s+HTTP 503/);
   } finally {
     cleanup(f, child);
   }
@@ -619,6 +625,18 @@ test("proxy fixes requests for IDUN: empty tools, hop-by-hop headers, foreign Ho
   } finally {
     cleanup(f, child);
   }
+});
+
+test("help prints usage; an unknown command is an error", () => {
+  for (const arg of ["help", "--help", "-h"]) {
+    const r = run([arg]);
+    assert.equal(r.status, 0, arg);
+    assert.match(r.stdout, /^Usage: idun on \| off/, arg);
+  }
+  const bad = run(["stauts"]);
+  assert.equal(bad.status, 2);
+  assert.equal(bad.stdout, "");
+  assert.match(bad.stderr, /Unknown command 'stauts'\.\nUsage: idun/);
 });
 
 test("--version prints the version", () => {

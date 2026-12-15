@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Smart local proxy & on-demand SSH tunnel for the NTNU IDUN LLM API (https://llm.hpc.ntnu.no).
 //
-// Usage: node idun-proxy.mjs on | off [--force] | restart | status | models | usage | stats | proxy | --version
+// Usage: node idun-proxy.mjs on | off [--force] | restart | status | models | usage | stats | proxy | help | --version
 //
 // Environment variables (optional):
 //   IDUN_SSH_HOST   SSH host alias in ~/.ssh/config (default: "ntnu")
@@ -233,9 +233,10 @@ function killOrphanSsh() {
   }
 }
 
-function sendProxyError(res, status, message, retryAfterSec) {
+function sendProxyError(res, status, message, retryAfterSec, route) {
   if (res.headersSent) return res.destroy();
   const headers = { "content-type": "application/json" };
+  if (route) headers["x-idun-route"] = route; // so `status` shows the route that failed
   if (retryAfterSec) headers["retry-after"] = String(retryAfterSec);
   res.writeHead(status, headers);
   res.end(`${JSON.stringify({ error: { message: `idun-proxy: ${message}`, type: "idun_proxy_error", code: String(status) } })}\n`);
@@ -522,7 +523,7 @@ async function serve({ keepAliveProxy = false } = {}) {
       proc.stderr.on("data", (d) => {
         const text = d.toString().trim();
         if (!text) return;
-        log(`ssh: ${text}`);
+        log(`ssh stderr: ${text}`);
         stderrTail = (stderrTail + d.toString()).slice(-4096); // raw, so a line split across chunks stays whole
         if (FATAL_SSH_LINE.test(stderrTail) || PERMANENT_SSH_ERROR.test(stderrTail)) aborted = true;
       });
@@ -681,7 +682,7 @@ async function serve({ keepAliveProxy = false } = {}) {
       if (clientGone) return;
       if (!ok) {
         const retry = Math.max(1, Math.ceil((sshBlockedUntil - Date.now()) / 1000));
-        const last = sshLastError ? ` Last error: ${sshLastError}.` : "";
+        const last = sshLastError ? ` Last error: ${sshLastError.replace(/\.+$/, "")}.` : "";
         const fix = sshPermanent
           ? ` Fix the SSH setup (test with: ssh -o BatchMode=yes ${SSH_HOST} echo OK), then run 'idun off' and 'idun on' to retry now.`
           : "";
@@ -690,6 +691,7 @@ async function serve({ keepAliveProxy = false } = {}) {
           503,
           `SSH tunnel via '${SSH_HOST}' is unavailable; next attempt in ${retry}s.${last}${fix} Log: ${logFile}. Problems with this tool: ${ISSUES_URL}`,
           retry,
+          route,
         );
         return;
       }
@@ -742,7 +744,7 @@ async function serve({ keepAliveProxy = false } = {}) {
           });
         } else breakTunnel(gen, why);
       }
-      sendProxyError(res, 502, `upstream error (${route}): ${e.message}. Log: ${logFile}`);
+      sendProxyError(res, 502, `upstream error (${route}): ${e.message}. Log: ${logFile}`, 0, route);
     });
     if (body) for (const c of body.chunks) up.write(c);
     if (body?.complete) up.end();
@@ -807,7 +809,7 @@ async function startVerified(oldPid = null) {
     await sleep(100);
   }
   if (!pid || pid === oldPid) {
-    console.log(`Failed: no new IDUN proxy owns 127.0.0.1:${LOCAL_HTTP_PORT}. See ${logFile}`);
+    console.error(`Failed: no new IDUN proxy owns 127.0.0.1:${LOCAL_HTTP_PORT}. See ${logFile}`);
     process.exitCode = 1;
     return false;
   }
@@ -824,11 +826,12 @@ async function startDetached() {
   process.stdout.write("Starting IDUN smart proxy ... ");
   const ok = await waitForPort(LOCAL_HTTP_PORT, 15000);
   if (!ok) {
-    console.log(`failed. See ${logFile}`);
+    console.log("failed.");
+    console.error(`Failed: the proxy did not start listening on 127.0.0.1:${LOCAL_HTTP_PORT}. See ${logFile}`);
     process.exitCode = 1;
     return false;
   }
-  console.log("up.");
+  console.log("started.");
   return true;
 }
 
@@ -845,7 +848,7 @@ async function restart() {
   const pid = readPid();
   if (!pid) {
     if (await portOpen(LOCAL_HTTP_PORT, "127.0.0.1", 500)) {
-      console.log(`Failed: an unknown process is listening on 127.0.0.1:${LOCAL_HTTP_PORT}; not touching it.`);
+      console.error(`Failed: an unknown process is listening on 127.0.0.1:${LOCAL_HTTP_PORT}; not touching it.`);
       process.exitCode = 1;
       return;
     }
@@ -855,13 +858,13 @@ async function restart() {
   }
   const mode = runMode(pid);
   if (mode !== "serve") {
-    console.log(mode === "proxy" ? SERVICE_RESTART_HELP : `Could not tell how the IDUN proxy (pid ${pid}) was started.\n${SERVICE_RESTART_HELP}`);
+    console.error(mode === "proxy" ? SERVICE_RESTART_HELP : `Could not tell how the IDUN proxy (pid ${pid}) was started.\n${SERVICE_RESTART_HELP}`);
     process.exitCode = 1;
     return;
   }
   const stopped = await stopProxy(pid);
   if (!stopped.ok) {
-    console.log(`Failed: ${stopped.message}. See ${logFile}`);
+    console.error(`Failed: ${stopped.message}. See ${logFile}`);
     process.exitCode = 1;
     return;
   }
@@ -871,7 +874,7 @@ async function restart() {
     return status();
   }
   if (await portOpen(LOCAL_HTTP_PORT, "127.0.0.1", 500)) {
-    console.log(`Failed: 127.0.0.1:${LOCAL_HTTP_PORT} was taken by an unknown process after stopping the proxy.`);
+    console.error(`Failed: 127.0.0.1:${LOCAL_HTTP_PORT} was taken by an unknown process after stopping the proxy.`);
     process.exitCode = 1;
     return;
   }
@@ -916,13 +919,13 @@ async function off({ force = false } = {}) {
   // An always-on proxy is normally kept alive by a service (LaunchAgent KeepAlive, systemd
   // Restart=), which starts it again right away: stopping it would only cut running requests.
   if (runMode(pid) === "proxy" && !force) {
-    console.log(`The IDUN proxy (pid ${pid}) runs in always-on mode, usually started by a service that would start it again at once.\n${SERVICE_STOP_HELP}`);
+    console.error(`The IDUN proxy (pid ${pid}) runs in always-on mode, usually started by a service that would start it again at once.\n${SERVICE_STOP_HELP}`);
     process.exitCode = 1;
     return;
   }
   const r = await stopProxy(pid);
   if (!r.ok) {
-    console.log(`Failed: ${r.message}. See ${logFile}`);
+    console.error(`Failed: ${r.message}. See ${logFile}`);
     process.exitCode = 1;
     return;
   }
@@ -997,7 +1000,7 @@ async function status() {
     console.log(`Proxy API:   failed (${r.error})`);
   } else if (r.status === 200) {
     console.log(`Route:       ${r.route}`);
-    console.log(`Proxy API:   OK (${r.models} models)`);
+    console.log(`Proxy API:   OK (${r.models ?? "no model list"}${r.models === null ? "" : " models"})`);
   } else {
     console.log(`Route:       ${r.route}`);
     console.log(`Proxy API:   HTTP ${r.status}${apiKey() ? "" : ` (${keyHint()})`}`);
@@ -1035,6 +1038,8 @@ async function listModels() {
   for (const id of ids) console.log(`  ${id}`);
 }
 
+const USAGE = "Usage: idun on | off [--force] | restart | status | models | usage | stats | proxy | help | --version";
+
 // `idun status | head -1` closes the pipe early: end quietly instead of crashing with a stack trace
 process.stdout.on("error", (e) => { if (e.code === "EPIPE") process.exit(process.exitCode ?? 0); else throw e; });
 
@@ -1049,4 +1054,8 @@ else if (cmd === "status") status();
 else if (cmd === "models") listModels();
 else if (cmd === "usage" || cmd === "dashboard") openUrl("https://ai.hpc.ntnu.no/api-key/dashboard");
 else if (cmd === "stats") openUrl("https://ai.hpc.ntnu.no/stats");
-else console.log("Usage: idun on | off [--force] | restart | status | models | usage | stats | proxy | --version");
+else if (cmd === "help" || cmd === "--help" || cmd === "-h") console.log(USAGE);
+else {
+  console.error(`Unknown command '${cmd}'.\n${USAGE}`);
+  process.exitCode = 2;
+}
