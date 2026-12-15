@@ -366,8 +366,9 @@ function fetchModels({ local, timeoutMs, key = apiKey() }) {
             status: res.statusCode,
             ids,
             models: ids?.length ?? null,
-            message: j?.error?.message ?? null,
-            route: res.headers["x-idun-route"] || "unknown",
+            message: typeof j?.error?.message === "string" ? j.error.message : null,
+            // Only these values are promised in AGENTS.md
+            route: ["direct", "ssh-tunnel"].includes(res.headers["x-idun-route"]) ? res.headers["x-idun-route"] : "unknown",
           });
         });
       },

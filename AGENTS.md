@@ -30,7 +30,7 @@ Ask whether the user is a student or an employee: students use `login.stud.ntnu.
   - **Windows (PowerShell):** `Get-Content "$env:USERPROFILE\.ssh\id_ed25519_ntnu.pub" | ssh <user>@<login-host> "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"`
 - **Host alias:** If there is no `Host ntnu` block, add one (`Hostname <login-host>`, `User <user>`, `IdentityFile ~/.ssh/id_ed25519_ntnu`, `IdentitiesOnly yes`, `ServerAliveInterval 30`, `ServerAliveCountMax 3`, `ExitOnForwardFailure yes`). If `Host ntnu` already exists and works for NTNU login, reuse it. If it exists but is used for something else, do **not** edit it: add `Host ntnu-idun` instead and set `IDUN_SSH_HOST=ntnu-idun` wherever the proxy runs (shell profile and the always-on service).
 - Verify with `ssh -o BatchMode=yes <alias> echo OK`. *(If the user sets a passphrase on the key, remind them to load it into `ssh-agent` so `BatchMode=yes` works.)*
-- Do not retry failing logins in a loop: every attempt is a real login on NTNU's shared login nodes, and a failing one will not start working by itself. Fix the cause first (wrong user, key not authorized, passphrase not in `ssh-agent`), then test once.
+- Do not retry failed SSH logins in a loop: each attempt is a real login on NTNU's shared login nodes. Check the network connection, the username, that the key is authorized and that its passphrase is loaded in `ssh-agent`, then test once more.
 
 ### 3. API key
 Ask if the user already has an IDUN API key.
@@ -58,16 +58,16 @@ Using the inventory, ask one concrete question: which installed tool(s) they wan
 Run `idun on` (or `idun status`) and confirm `Route: direct` (on campus) or `Route: ssh-tunnel` (off campus) with `Proxy API: OK` (or `HTTP 401` while the user is still waiting for their API key). If it shows `Detail:`, follow the hint there. If it shows `Code: OUTDATED`, the running proxy runs other code than the file on disk; `Code: unknown` means this cannot be verified (e.g. it was started by an older version). In both cases restart it as described in README, Updating (`idun restart`, or through the always-on service). Problems with this tool go to https://github.com/hakonno/ntnu-idun-proxy/issues (not NTNU HPC support).
 
 ### Reading `idun status` (stable output)
-Parse `idun status` by its keys, not by position: each line is `Key:` padded to 13 characters, then the value. These keys and the first word of their values are stable within a major version, so agents and scripts can rely on them:
+From 0.4.0 on (through 0.x), agents and scripts can rely on this: match a known key at the start of a line, split at the first colon, trim the whitespace, and read the first word of the value. Only the keys and first words below (including their punctuation) are stable; everything after the first word is for people and may change. Ignore keys you do not know, and expect any line except `IDUN proxy:` to be missing.
 
 | Key | First word of the value |
 | --- | --- |
-| `IDUN proxy:` | `on` (then `(pid N, 127.0.0.1:PORT, always-on\|on-demand)`), `off`, or `unknown` (another process holds the port) |
-| `Code:` | `current`, `OUTDATED` or `unknown` (shown only while the proxy is on) |
-| `Route:` | `direct`, `ssh-tunnel` or `unknown` (the route the last answer came through) |
-| `Proxy API:` | `OK` (then `(N models)`), `HTTP` (then the status code) or `failed` |
-| `Direct API:` | `OK`, `reachable` or `unreachable` (shown only while the proxy is off) |
-| `Detail:` | the proxy's own error message, after `Proxy API: HTTP ...` |
-| `Tip:` | a suggested next command, free text |
+| `IDUN proxy:` | `on` (then `(pid N, 127.0.0.1:PORT` and, when known, `, always-on` or `, on-demand)`), `off`, or `unknown` (another process holds the port, so nothing was sent to it) |
+| `Code:` | `current`, `OUTDATED:` or `unknown` (only while the proxy is on) |
+| `Route:` | `direct`, `ssh-tunnel` or `unknown`: the route this status check's request was sent through, also when it failed with HTTP 502/503. Missing when the proxy is off, belongs to another process, or `Proxy API` is `failed` |
+| `Proxy API:` | `OK` (HTTP 200; then `(N models)`, or `(no model list)`; use `idun models` to check the list), `HTTP` (then the status code) or `failed` (no answer at all) |
+| `Direct API:` | `OK`, `reachable` or `unreachable` (only while the proxy is off) |
+| `Detail:` | optional free text: the proxy's own error message after `Proxy API: HTTP ...` |
+| `Tip:` | optional free text: a suggested next step |
 
-The text in brackets after the first word is for people and may change. `status` exits 0 and reports what it finds; commands that fail (`off`, `restart`, `models`, unknown commands) write to stderr and exit non-zero.
+A status check that completes exits 0, even when IDUN cannot be reached: read the lines above. Invalid settings (such as a bad `IDUN_LOCAL_PORT`) exit non-zero. Commands that fail (`on` when the proxy cannot start, `off`, `restart`, `models`, unknown commands) write the reason to stderr and exit non-zero.

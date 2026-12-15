@@ -753,6 +753,11 @@ async function placesEnv() {
       const t = setInterval(() => { res.write(`data: tick${n}\n\n`); if (++n === 12) { clearInterval(t); res.end("data: [DONE]\n\n"); } }, 400);
       return;
     }
+    if (place.direct === "odd-error") {
+      // Not every gateway sends error.message as a string
+      res.writeHead(503, { "content-type": "application/json" });
+      return res.end(JSON.stringify({ error: { message: { detail: "overloaded" } } }));
+    }
     if (place.direct === "truncated") {
       res.writeHead(200, { "content-type": "application/json", "content-length": "200" });
       res.write('{"data":[{"id":"direct-mo');
@@ -1022,5 +1027,22 @@ test("models reports an answer that breaks off instead of exiting silently", pla
   } finally {
     f.close();
     cleanup(f);
+  }
+});
+
+test("status keeps its promised output when IDUN sends an unusual error body", placesOnly, async () => {
+  const f = await placesEnv();
+  let child;
+  try {
+    child = await startServe(f);
+    f.goTo("campus", "odd-error");
+    const st = await runAsync(["status"], { ...f.env, IDUN_API_KEY: "sk-test" });
+    assert.equal(st.status, 0, st.stdout + st.stderr);
+    assert.match(st.stdout, /^Route: {7}direct$/m);
+    assert.match(st.stdout, /^Proxy API: {3}HTTP 503$/m);
+    assert.doesNotMatch(st.stdout, /Detail:/);
+  } finally {
+    f.close();
+    cleanup(f, child);
   }
 });
