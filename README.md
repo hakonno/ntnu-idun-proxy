@@ -117,9 +117,13 @@ The proxy removes an empty `"tools": []` from `/v1/chat/completions` requests, b
 
 ## Updating
 
-**DeepSeek Flash (December 2026):** Pulling this repo does not update your client settings. If you use `deepseek-ai/DeepSeek-V4.1-Flash-1017`, change the suffix to `-1214` in your client config and any saved model selections. For Instant, change `-1017-instant` to `-1214-instant`. In OpenCode, rename the matching keys under `provider.idun.models` (see [example](examples/opencode.json)), then reopen the client. For future changes, [refresh from the live list](docs/clients.md#opencode-model-setup).
+### When NTNU changes models
 
-Updating means updating this tool (`ntnu-idun-proxy`) from GitHub. It does not change anything at NTNU, IDUN or its models, and the tool never updates itself.
+Run `idun models` to see the current IDs from NTNU. The proxy forwards new IDs immediately, even on an older release. If your client saves a model ID, select a replacement when NTNU retires it. Pulling this repo leaves client settings untouched.
+
+For OpenCode, run `idun models --opencode` and [merge the entries you want](docs/clients.md#opencode-model-setup). New model families can be used through the proxy before the example includes a profile for them.
+
+### Updating the proxy
 
 1. Get the new code in your clone: `git -C <path-to-your-clone> pull --ff-only`
 2. Restart the proxy, because a running proxy keeps executing the old code:

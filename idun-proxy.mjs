@@ -23,7 +23,7 @@ import path from "node:path";
 import { pipeline } from "node:stream";
 import { fileURLToPath } from "node:url";
 
-const VERSION = "0.4.0";
+const VERSION = "0.5.0";
 const SSH_HOST = process.env.IDUN_SSH_HOST || "ntnu";
 // IDUN_TEST_REMOTE_HOST is only for test.mjs (simulates being off campus); not a user setting.
 const REMOTE_HOST = process.env.IDUN_TEST_REMOTE_HOST || "llm.hpc.ntnu.no";
@@ -337,7 +337,7 @@ async function waitForPort(port, ms, shouldAbort = () => false) {
   return false;
 }
 
-// GET /v1/models directly from IDUN or through the local proxy. Never throws; ids is null when
+// GET /v1/models directly from IDUN or through the local proxy. Never throws; entries is null when
 // the body is not a model list.
 function fetchModels({ local, timeoutMs, key = apiKey() }) {
   return new Promise((resolve) => {
@@ -361,11 +361,11 @@ function fetchModels({ local, timeoutMs, key = apiKey() }) {
         res.on("end", () => {
           let j = null;
           try { j = JSON.parse(body); } catch {}
-          const ids = Array.isArray(j?.data) ? j.data.map((m) => m?.id).filter((id) => typeof id === "string") : null;
+          const entries = Array.isArray(j?.data) ? j.data.filter((m) => typeof m?.id === "string") : null;
           resolve({
             status: res.statusCode,
-            ids,
-            models: ids?.length ?? null,
+            entries,
+            models: entries?.length ?? null,
             message: typeof j?.error?.message === "string" ? j.error.message : null,
             // Only these values are promised in AGENTS.md
             route: ["direct", "ssh-tunnel"].includes(res.headers["x-idun-route"]) ? res.headers["x-idun-route"] : "unknown",
@@ -1071,21 +1071,21 @@ async function listModels(format) {
     console.error(`Failed to fetch models: ${res.error}. Try running 'idun on' first.`);
     process.exit(1);
   }
-  if (res.status !== 200 || !res.ids) {
+  if (res.status !== 200 || !res.entries) {
     console.error(res.status !== 200 ? `API returned HTTP ${res.status}` : "API returned no model list");
     process.exit(1);
   }
-  const ids = [...res.ids].sort();
   if (format === "--opencode") {
     try {
       const { openCodeModels } = await import("./examples/opencode-models.mjs");
-      console.log(JSON.stringify(openCodeModels(ids), null, 2));
+      console.log(JSON.stringify(openCodeModels(res.entries), null, 2));
     } catch (error) {
       console.error(error.message);
       process.exitCode = 1;
     }
     return;
   }
+  const ids = res.entries.map((entry) => entry.id).sort();
   console.log(`Available IDUN models (${ids.length}):`);
   for (const id of ids) console.log(`  ${id}`);
 }

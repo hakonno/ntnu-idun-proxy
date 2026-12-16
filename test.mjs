@@ -1051,11 +1051,29 @@ test("OpenCode export follows live revisions without guessing dates or capabilit
   const { openCodeModels } = await import("./examples/opencode-models.mjs");
   const family = "deepseek-ai/DeepSeek-V4.1-Flash-";
   const ids = ["1231", "0101", "0101-instant"].map(date => family + date);
-  const models = openCodeModels([...ids, ...ids, family + "0101-other", "unknown/embedding"]);
+  const entries = [...ids, ...ids, family + "0101-other", "unknown/embedding"].map(id => ({ id }));
+  const models = openCodeModels(entries);
   assert.deepEqual(Object.keys(models), ids);
   assert.equal(models[ids[0]].reasoning, true);
   assert.match(models[ids[1]].name, /0101$/);
   assert.ok(!models[ids[2]].reasoning);
-  assert.deepEqual(Object.keys(openCodeModels([ids[1]])), [ids[1]]);
-  assert.throws(() => openCodeModels(["unknown"]), /No live IDs/);
+  assert.deepEqual(Object.keys(openCodeModels([{ id: ids[1] }])), [ids[1]]);
+  assert.throws(() => openCodeModels([{ id: "unknown" }]), /No live IDs/);
+});
+
+test("OpenCode export honors lower API limits and preserves each revision's own budget", async () => {
+  const { openCodeModels } = await import("./examples/opencode-models.mjs");
+  const a = "deepseek-ai/DeepSeek-V4.1-Flash-0101";
+  const b = "deepseek-ai/DeepSeek-V4.1-Flash-0102";
+  const baseline = openCodeModels([{ id: a }])[a].limit;
+  const models = openCodeModels([
+    { id: a, max_input_tokens: 27306, max_output_tokens: 13653 },
+    { id: b, max_input_tokens: 9999999, max_output_tokens: 9999999 },
+  ]);
+  assert.deepEqual(models[a].limit, { context: 27306, input: 27306, output: 13653 });
+  assert.deepEqual(models[b].limit, baseline);
+  for (const bad of [0, -1, null, 1.5, "123"]) {
+    const entry = { id: a, max_input_tokens: bad, max_output_tokens: bad };
+    assert.deepEqual(openCodeModels([entry])[a].limit, baseline);
+  }
 });

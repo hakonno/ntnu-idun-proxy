@@ -29,7 +29,9 @@ Official client docs are linked below; this page only covers **NTNU IDUN-specifi
 2. Back up `~/.config/opencode/opencode.json`. For a new setup, copy only the IDUN provider from [the example](../examples/opencode.json) and use the printed object for its `models` field. Keep your existing config format, credentials and defaults.
 3. For an existing setup, compare the output with `provider.idun.models` (or `providers.idun.models` in the newer format). Merge only the entries you want. When a model retires, check `idun models` before removing its entry and update any saved selections or defaults that point to it. Reopen the client.
 
-The command matches the live API list against the example's known profiles. DeepSeek V4.1 Flash revisions with four-digit dates reuse the matching standard or Instant profile. During a rollout both dates may appear. Choose the revision NTNU recommends. The proxy never redirects a pinned ID. New families and changes to model capabilities still need a profile review. Unrecognized IDs remain visible in `idun models`.
+The command matches the live API list against the example's known profiles. It lowers the example's token budgets when the API reports smaller input or output limits. The API does not describe every capability, so the example supplies settings such as image and tool support.
+
+DeepSeek V4.1 Flash revisions with four-digit dates reuse the matching standard or Instant profile. During a rollout both dates may appear. Choose the revision NTNU recommends. The proxy never redirects a pinned ID. New families and changes to model capabilities still need a profile review. Unrecognized IDs remain visible in `idun models`.
 
 ## Getting the Most Out of IDUN Models
 
@@ -40,4 +42,4 @@ The command matches the live API list against the example's known profiles. Deep
    - Huge files / 1M context (DEMO): DeepSeek V4.1 Flash (see `idun models` for the dated ID) or `zai-org/GLM-5.3-Flash`
    - Norwegian: `NorwAI/NorwAI-Magistral-24B-reasoning`, `NbAiLab/borealis-27b`, `norallm/normistral-11b-thinking`
 3. **Optional docs MCP (OpenCode / Cline):** Adding [Context7](https://context7.com) (`https://mcp.context7.com/mcp`, free, no API key) gives IDUN models up-to-date library docs with minimal token overhead.
-4. **Concurrency limit:** NTNU limits keys to **10 parallel requests** (shared by everything using the key). Keep to **≤ 2 interactive agent sessions** at once; batch scripts: see [`use-cases.md`](use-cases.md).
+4. **Concurrency:** Start with one session. Use [additional sessions](use-cases.md#ntnu-guidelines--limits) when they improve the result or save time. All clients sharing a key draw on the same request limit.

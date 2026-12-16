@@ -7,16 +7,26 @@ function profileKey(id) {
   return id.replace(dated, "$1$3");
 }
 
-export function openCodeModels(ids) {
+// The example sets conservative client budgets. A live limit can only lower them.
+function capped(budget, live) {
+  return Number.isSafeInteger(live) && live > 0 ? Math.min(budget, live) : budget;
+}
+
+export function openCodeModels(entries) {
   const example = JSON.parse(fs.readFileSync(new URL("./opencode.json", import.meta.url), "utf8"));
   const profiles = new Map(Object.entries(example.provider.idun.models)
     .map(([id, profile]) => [profileKey(id), profile]));
   const models = {};
-  for (const id of new Set(ids)) {
+  for (const { id, max_input_tokens, max_output_tokens } of entries) {
     const key = profileKey(id);
     const profile = profiles.get(key);
     if (!profile) continue;
-    models[id] = key === id ? profile : { ...profile, name: profile.name + " " + id.match(dated)[2] };
+    const limit = { ...profile.limit };
+    limit.input = capped(limit.input, max_input_tokens);
+    limit.context = Math.min(limit.context, limit.input);
+    limit.output = capped(limit.output, max_output_tokens);
+    models[id] = { ...profile, limit };
+    if (key !== id) models[id].name += " " + id.match(dated)[2];
   }
   if (!Object.keys(models).length) throw new Error("No live IDs match the OpenCode example. Check 'idun models'.");
   return models;

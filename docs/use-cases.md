@@ -5,7 +5,8 @@
 ## NTNU Guidelines & Limits
 - **Stability:** NTNU notes that DEMO models can be updated or removed without notice. It is a shared university cluster, so plan for downtime and do not build production services on it (our advice, not an NTNU rule).
 - **Personal key:** Never share your key or commit it to git.
-- **Rate limit:** NTNU allows **10 parallel requests** per key, shared by everything using that key. Keep to **≤ 2 interactive agent sessions** at once, and **≤ 8 concurrent requests** in batch scripts with retry/backoff on HTTP 429/503.
+- **Request limit:** [NTNU](https://www.hpc.ntnu.no/idun/documentation/ai-coding-assistant-and-large-language-models-llms-on-idun/) currently allows **10 simultaneous requests per API key** and may adjust this with load. A session can issue multiple requests. Count traffic across all clients, devices and batch jobs.
+- **Agent guidance:** Use **1–8 interactive sessions** as needed. Add subagents only when useful, for example for parallel tasks, broad research or large code reviews. Keep an upper bound of **10 concurrent IDUN subagents** and reduce that number whenever needed to stay within the request limit.
 - **Data privacy:** Per [NTNU's IDUN LLM docs](https://www.hpc.ntnu.no/idun/documentation/ai-coding-assistant-and-large-language-models-llms-on-idun/), inference runs locally on IDUN and API calls are not stored; personal or protected data (internal/yellow or confidential/red, e.g. unpublished research data or exam material) still requires approval under [NTNU's AI policy](https://i.ntnu.no/wiki/-/wiki/English/Use%20of%20ICT%20tools%20with%20generative%20artificial%20intelligence%20at%20NTNU%20-%20policy).
 
 ## Quick Recipes & Official References
@@ -29,4 +30,4 @@ All specialized IDUN endpoints work through `http://127.0.0.1:18443/v1` — repl
 - **Embeddings (RAG):** `POST /v1/embeddings` with `Qwen/Qwen3-Embedding-8B` — see [OpenAI Embeddings API docs](https://platform.openai.com/docs/api-reference/embeddings) and [NTNU IDUN LLM docs](https://www.hpc.ntnu.no/idun/documentation/ai-coding-assistant-and-large-language-models-llms-on-idun/).
 - **PDF / Image OCR (DEMO):** `zai-org/GLM-OCR` (use a high client timeout for large PDFs) — see [NTNU IDUN LLM docs](https://www.hpc.ntnu.no/idun/documentation/ai-coding-assistant-and-large-language-models-llms-on-idun/).
 - **Structured Classification (DEMO):** `Cloudflare/clef-flash` via `POST /v1/systemone` — see [NTNU IDUN LLM docs](https://www.hpc.ntnu.no/idun/documentation/ai-coding-assistant-and-large-language-models-llms-on-idun/).
-- **Batch scripts:** Keep concurrency at **≤ 8**, use `*-instant` models when reasoning is not needed, and add exponential backoff on HTTP 429/503.
+- **Batch scripts:** Use at most **8** concurrent requests, leave room for other clients, use `*-instant` models when reasoning is not needed, and add exponential backoff on HTTP 429/503.
