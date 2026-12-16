@@ -88,7 +88,7 @@
             ]
           }
         },
-        "deepseek-ai/DeepSeek-V4.1-Flash-1017": {
+        "deepseek-ai/DeepSeek-V4.1-Flash-1214": {
           "name": "DeepSeek V4.1 Flash (IDUN, DEMO)",
           "tool_call": true,
           "reasoning": true,
@@ -275,7 +275,7 @@
             ]
           }
         },
-        "deepseek-ai/DeepSeek-V4.1-Flash-1017-instant": {
+        "deepseek-ai/DeepSeek-V4.1-Flash-1214-instant": {
           "name": "DeepSeek V4.1 Flash Instant (IDUN, DEMO)",
           "tool_call": true,
           "limit": {

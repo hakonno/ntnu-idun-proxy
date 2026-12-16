@@ -29,7 +29,7 @@ Official client docs are linked below; this page only covers **NTNU IDUN-specifi
 2. **Match model to task:**
    - Code & security review: `Inferact/GLM-5.3-NVFP4` (`*-instant` for fast answers without reasoning)
    - Multi-file & images/UI: `moonshotai/Kimi-K2.6`
-   - Huge files / 1M context (DEMO): `deepseek-ai/DeepSeek-V4.1-Flash-1017` or `zai-org/GLM-5.3-Flash`
+   - Huge files / 1M context (DEMO): `deepseek-ai/DeepSeek-V4.1-Flash-1214` or `zai-org/GLM-5.3-Flash`
    - Norwegian: `NorwAI/NorwAI-Magistral-24B-reasoning`, `NbAiLab/borealis-27b`, `norallm/normistral-11b-thinking`
 3. **Optional docs MCP (OpenCode / Cline):** Adding [Context7](https://context7.com) (`https://mcp.context7.com/mcp`, free, no API key) gives IDUN models up-to-date library docs with minimal token overhead.
 4. **Concurrency limit:** NTNU limits keys to **10 parallel requests** (shared by everything using the key). Keep to **≤ 2 interactive agent sessions** at once; batch scripts: see [`use-cases.md`](use-cases.md).
