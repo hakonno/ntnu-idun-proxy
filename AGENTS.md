@@ -1,6 +1,13 @@
 # AGENTS.md
 
-Instructions for AI coding agents helping a user set up `ntnu-idun-proxy`.
+These instructions apply only to setting up and troubleshooting `ntnu-idun-proxy`. Preserve the user’s existing workflow, agent instructions and preferences.
+
+## Helping a first-time user
+
+- Start with what the user wants to do. For browser chat alone, offer [NTNU’s web chat](https://chat.hpc.ntnu.no) and skip local setup unless requested. For a script, no coding assistant is required.
+- Reuse the user’s preferred app. If they are unsure, offer [OpenCode](https://opencode.ai/product) as a desktop or terminal app, or [Cline](https://docs.cline.bot/getting-started/installing-cline) if they use VS Code. Explain what is missing and ask before installing anything.
+- Explain unfamiliar terms in the user’s language. When they need to do something themselves, name the app to open, give one step at a time and describe what success looks like. Keep passwords and keys out of chat.
+- After step 7, show them how to select IDUN in their chosen app and try a harmless test message, or how to run a minimal example for a script. Distinguish a working proxy from a verified client connection.
 
 ## Safety & Boundaries
 - **INVENTORY FIRST:** Run step 0 below and show the user the result before changing anything.
@@ -56,7 +63,7 @@ If a service for an older copy already exists, offer to point it at this one ins
 - **Windows:** Scheduled Task at logon that starts `node.exe` itself with `"<abs-path>\idun-proxy.mjs" proxy`, logon type S4U ("run whether user is logged on or not", no stored password), so no window opens. Do not wrap it in `conhost --headless`, `cmd` or `powershell`: `schtasks /End` then stops only the wrapper and leaves the proxy running.
 
 ### 6. Configure client or use case
-Using the inventory, ask one concrete question: which installed tool(s) they want to wire IDUN into — or whether they only want the local proxy endpoint (`http://127.0.0.1:18443/v1`) for Python/scripts/prototypes. Always **merge** only the `idun` provider block into existing configs, in the format that file already uses (1.x `provider`/`npm`/`options` if any 1.x is installed or the file uses it; 2.x `providers`/`package`/`settings` only if the file already uses 2.x and only 2.x is installed). Never overwrite the file, and never change the user's existing `model` / `small_model` without asking. `examples/opencode.json` is in the 1.x format that both OpenCode 1.x and 2.x read. Before copying model IDs, run `idun models --opencode` for live entries with known profiles. Show the proposed diff and preserve custom entries. Read `docs/clients.md` for client-specific setup/gotchas, or `docs/use-cases.md` for Python/RAG/OCR/batch recipes and NTNU usage limits.
+Using the inventory, ask one concrete question: which installed tool(s) they want to wire IDUN into — or whether they only want the local proxy endpoint (`http://127.0.0.1:18443/v1`) for Python/scripts/prototypes. Always **merge** only the `idun` provider block into existing configs, in the format that file already uses (1.x `provider`/`npm`/`options` if any 1.x is installed or the file uses it; 2.x `providers`/`package`/`settings` only if the file already uses 2.x and only 2.x is installed). Never overwrite the file, and never change the user's existing `model` / `small_model` without asking. `examples/opencode.json` is in the 1.x format that both OpenCode 1.x and 2.x read. Before copying model IDs, run `idun models --opencode` for live entries with known profiles. Show the proposed diff and preserve custom entries. Read `docs/clients.md` for client-specific setup/gotchas, or `docs/use-cases.md` for Python/RAG/OCR examples and NTNU usage limits.
 
 ### 7. Verify
 Run `idun on` (or `idun status`) and confirm `Route: direct` (on campus) or `Route: ssh-tunnel` (off campus) with `Proxy API: OK` (or `HTTP 401` while the user is still waiting for their API key). If it shows `Detail:`, follow the hint there. If it shows `Code: OUTDATED`, the running proxy runs other code than the file on disk; `Code: unknown` means this cannot be verified (e.g. it was started by an older version). In both cases restart it as described in README, Updating (`idun restart`, or through the always-on service). Problems with this tool go to https://github.com/hakonno/ntnu-idun-proxy/issues (not NTNU HPC support).

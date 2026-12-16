@@ -2,13 +2,30 @@
 
 > **Unofficial** community tool (not affiliated with NTNU HPC).
 
-A tiny, zero-dependency Node.js smart proxy for the **NTNU IDUN LLM API** (`https://llm.hpc.ntnu.no/v1`) that works identically on **macOS, Windows, and Linux** — without needing NTNU VPN or `sudo`.
+Use NTNU’s AI models in an app on your computer, on or off campus. This small tool connects your app to IDUN on macOS, Windows and Linux without requiring NTNU VPN or administrator access to run the proxy.
+
+## Start here
+
+- **Just want to chat?** Open [NTNU’s web chat](https://chat.hpc.ntnu.no). You can skip the rest of this guide.
+- **Already have an AI assistant that can run commands on your computer?** [Ask it to help with setup](#set-up-with-your-ai-agent).
+- **Don’t have a coding tool yet?** Try [OpenCode](https://opencode.ai/product) for a desktop app or terminal, or [Cline](https://docs.cline.bot/getting-started/installing-cline) if you already use VS Code. You only need one. If it needs IDUN to work, follow the [manual setup](#quick-manual-setup) first.
+- **Writing a script?** Follow the [manual setup](#quick-manual-setup), then try the [Python example](docs/use-cases.md).
+
+## Set up with your AI agent
+
+Paste this into a local assistant that already works and can run commands on your computer:
+
+> Help me set up https://github.com/hakonno/ntnu-idun-proxy. Read its AGENTS.md first. I’m new to this. Check what I already have, help me choose an app if needed, and explain each step in plain language. Ask before installing anything or changing my settings. Show me how to check that IDUN works in my app.
+
+If you only have a browser chat, you can ask it to walk you through the [manual setup](#quick-manual-setup) one step at a time. Tell it which operating system you use. You’ll run the commands yourself.
+
+**Keep your NTNU password and API key out of chat.** An API key is a private code that lets an app use IDUN on your behalf.
+
+## How it works
 
 - **On campus (eduroam / NTNU network):** Routes requests **directly** to `https://llm.hpc.ntnu.no` (no SSH tunnel).
 - **Off campus (home / café):** Automatically opens an on-demand SSH tunnel via your NTNU login node (`login.stud.ntnu.no` for students, `login.ansatt.ntnu.no` for employees) with TLS/SNI verification. With `idun on`, the proxy stops after 3 hours idle; with `idun proxy` (e.g. macOS LaunchAgent), only the SSH tunnel closes while the lightweight proxy keeps listening.
 - **One `baseURL` everywhere:** Point OpenCode, Cline, Kilo Code, Roo Code, Continue, Zed, Aider, or any local OpenAI-compatible client to `http://127.0.0.1:18443/v1` (check available model IDs anytime via `GET /v1/models`).
-
-## How it works
 
 | Where you are | Route (`idun status`) | What the proxy does |
 | --- | --- | --- |
@@ -22,24 +39,21 @@ What it does on the network and your disk:
 - It only listens on `127.0.0.1`.
 - `~/.idun-tunnel/tunnel.log` holds status lines only, never prompts or keys. It is rotated at 1 MB.
 
-## Set up with your AI agent
-
-> **Note:** This requires a **local AI coding agent with terminal access** (such as Claude Code, Codex CLI, OpenCode, Cursor, Windsurf, Cline/Roo Code, or Antigravity). A standard web chat (e.g. ChatGPT.com / Claude.ai in the browser) cannot run commands on your computer — use **Quick manual setup** below instead.
-
-Paste this into your local AI coding agent:
-
-> Set up https://github.com/hakonno/ntnu-idun-proxy on my machine.
-
 ## Quick manual setup
+
+Open **Terminal** on macOS or Linux, or **PowerShell** on Windows. Run the commands one at a time in the same window. Where there are separate blocks, use the one for your operating system.
 
 1. **Prerequisites check:** Verify you have Node.js, Git, and OpenSSH Client (`node -v`, `git --version`, `ssh -V`). Use a supported Node.js LTS, such as 22 or 24. The tool still runs on Node.js 18 and 20, which no longer get security updates.
    - Need an API key? First read [NTNU's official IDUN LLM API guidelines](https://www.hpc.ntnu.no/idun/documentation/ai-coding-assistant-and-large-language-models-llms-on-idun/), then request one at [ai.hpc.ntnu.no/api-key](https://ai.hpc.ntnu.no/api-key) (arrives by NTNU email). *(On campus / NTNU VPN only? You can also point clients directly to `https://llm.hpc.ntnu.no/v1` without SSH.)*
-2. **Clone this repository:**
+2. **Download the proxy and open its folder:**
    ```bash
    git clone https://github.com/hakonno/ntnu-idun-proxy.git
    cd ntnu-idun-proxy
    ```
-3. **SSH key & alias** (for off-campus use — skip if you already have `Host ntnu` working; **employees** use `login.ansatt.ntnu.no` instead of `login.stud.ntnu.no` below; if your `Host ntnu` is used for something else, name the block e.g. `ntnu-idun` and set `IDUN_SSH_HOST=ntnu-idun`):
+3. **Set up off-campus access (optional).** If you are on eduroam, the NTNU network or NTNU VPN, skip to step 4 to try IDUN now. You can come back to this step later to connect from home without VPN.
+
+   SSH lets the proxy connect through NTNU when you are off campus. Skip this step if `ssh ntnu` already works with a key. Replace `<your-ntnu-username>` including the brackets with your NTNU username. Employees should use `login.ansatt.ntnu.no` instead of the student address below. If `Host ntnu` already points elsewhere, use `Host ntnu-idun` and set `IDUN_SSH_HOST=ntnu-idun`. Keep any existing keys.
+
    ```bash
    # macOS/Linux (do not overwrite if ~/.ssh/id_ed25519_ntnu already exists):
    ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_ntnu -C "ntnu-idun"
@@ -62,33 +76,41 @@ Paste this into your local AI coding agent:
        ServerAliveCountMax 3
        ExitOnForwardFailure yes
    ```
-4. **Set your API key** (never commit it):
-   - **macOS/Linux:** `export IDUN_API_KEY="sk-..."`
-   - **Windows (PowerShell):**
-     ```powershell
-     [Environment]::SetEnvironmentVariable("IDUN_API_KEY", "sk-...", "User")
-     $env:IDUN_API_KEY = "sk-..."
-     ```
+4. **Enter your API key for this terminal window.** If you already have `IDUN_API_KEY` set, skip this step. Run the command below, then paste the key at the hidden prompt and press Enter. Repeat this step in a new terminal if you need to check the model list again.
+
+   **macOS/Linux (bash or zsh)**
+   ```bash
+   printf 'IDUN API key: ' && read -rs IDUN_API_KEY && export IDUN_API_KEY && echo
+   ```
+
+   **Windows (PowerShell)**
+   ```powershell
+   $env:IDUN_API_KEY = [Net.NetworkCredential]::new('', (Read-Host 'IDUN API key' -AsSecureString)).Password
+   ```
+
 5. **Start & verify:**
    ```bash
    node idun-proxy.mjs on      # start local smart proxy
    node idun-proxy.mjs status  # check route (direct vs ssh-tunnel) & API
    node idun-proxy.mjs models  # list live available IDUN models
    ```
+   Look for `Proxy API: OK` and a list of model names. Keep this window open for the remaining steps.
+
 6. **Connect your AI tool** — point any local OpenAI-compatible client to:
    - **Base URL:** `http://127.0.0.1:18443/v1`
-   - **API Key:** `$IDUN_API_KEY` (paste your key in GUI fields, or use `{env:IDUN_API_KEY}` / `{file:...}` in OpenCode)
-   - *Don't have an AI coding tool yet?* Start with **[OpenCode](https://opencode.ai)** (terminal/desktop) or **[Cline](https://cline.bot)** (VS Code extension).
+   - **API key:** Enter the key in the app’s API key field. Apps opened outside this terminal may need their own [key setup](docs/clients.md#connecting-local-clients).
 
 | Tool | How to connect |
 | --- | --- |
 | **VS Code Copilot Chat / Cline / Kilo Code / Roo Code** | Add custom OpenAI-compatible endpoint → Base URL `http://127.0.0.1:18443/v1` |
-| **OpenCode / T3 Code** | Use `idun models --opencode` for [setup and model refreshes](docs/clients.md#opencode-model-setup) |
+| **OpenCode / T3 Code** | Use `node idun-proxy.mjs models --opencode` for [setup and model refreshes](docs/clients.md#opencode-model-setup) |
 | **Python / OpenAI SDK** | `OPENAI_BASE_URL=http://127.0.0.1:18443/v1` + `OPENAI_API_KEY=$IDUN_API_KEY` |
 | **Aider** | `OPENAI_API_BASE=http://127.0.0.1:18443/v1` + `OPENAI_API_KEY=$IDUN_API_KEY` + `--model openai/<id>` |
 | **Continue / Zed / Hermes / other local tools** | Add a custom OpenAI-compatible provider with `http://127.0.0.1:18443/v1` |
 
-*Beyond coding agents (Python/Jupyter, RAG embeddings, PDF OCR, batch scripts & NTNU usage limits): see [`docs/use-cases.md`](docs/use-cases.md) and [`docs/clients.md`](docs/clients.md).*
+**Try it out.** In your app, select an IDUN model from the list in step 5 and send a short test message such as “What is 2 + 2?” If it fails, run `node idun-proxy.mjs status` again and check the `Detail` or `Tip` line.
+
+See [client setup](docs/clients.md) and [Python, embeddings, OCR and NTNU usage limits](docs/use-cases.md).
 
 ## Commands
 

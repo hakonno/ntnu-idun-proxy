@@ -1,4 +1,4 @@
-# Client Setup & Tuning Guide
+# Client Setup Guide
 
 Official client docs are linked below; this page only covers **NTNU IDUN-specific** details and gotchas.
 
@@ -7,7 +7,7 @@ Official client docs are linked below; this page only covers **NTNU IDUN-specifi
 - **Claude Code** (`ANTHROPIC_BASE_URL=http://127.0.0.1:18443`, IDUN's LiteLLM gateway supports `/v1/messages`) and **Codex CLI / Codex App** (`~/.codex/config.toml`, IDUN supports `/v1/responses`) **both work directly** through this proxy.
 - For a quick browser chat without any local setup, NTNU also hosts [chat.hpc.ntnu.no](https://chat.hpc.ntnu.no).
 
-## Recommended Local Clients
+## Connecting local clients
 
 - **OpenCode** (terminal & desktop — [docs](https://opencode.ai/docs/)):
   - Follow the [OpenCode model setup](#opencode-model-setup) for a new install or a refresh.
@@ -33,13 +33,9 @@ The command matches the live API list against the example's known profiles. It l
 
 DeepSeek V4.1 Flash revisions with four-digit dates reuse the matching standard or Instant profile. During a rollout both dates may appear. Choose the revision NTNU recommends. The proxy never redirects a pinned ID. New families and changes to model capabilities still need a profile review. Unrecognized IDs remain visible in `idun models`.
 
-## Getting the Most Out of IDUN Models
+## Model IDs, timeouts and request limits
 
-1. **Exact model IDs & timeouts:** Model IDs include a slash (e.g. `Inferact/GLM-5.3-NVFP4`) — copy them verbatim from `node idun-proxy.mjs models`. Reasoning models can take >60s before first token on large prompts, so increase client timeouts if supported (e.g. `headerTimeout: 600000` in OpenCode).
-2. **Match model to task:**
-   - Code & security review: `Inferact/GLM-5.3-NVFP4` (`*-instant` for fast answers without reasoning)
-   - Multi-file & images/UI: `moonshotai/Kimi-K2.6`
-   - Huge files / 1M context (DEMO): DeepSeek V4.1 Flash (see `idun models` for the dated ID) or `zai-org/GLM-5.3-Flash`
-   - Norwegian: `NorwAI/NorwAI-Magistral-24B-reasoning`, `NbAiLab/borealis-27b`, `norallm/normistral-11b-thinking`
-3. **Optional docs MCP (OpenCode / Cline):** Adding [Context7](https://context7.com) (`https://mcp.context7.com/mcp`, free, no API key) gives IDUN models up-to-date library docs with minimal token overhead.
-4. **Concurrency:** Start with one session. Use [additional sessions](use-cases.md#ntnu-guidelines--limits) when they improve the result or save time. All clients sharing a key draw on the same request limit.
+- Copy the full model ID from `idun models`, including the prefix before the slash.
+- Models with the `-instant` suffix have reasoning disabled.
+- Large prompts can take over a minute to return the first token. If your client times out while waiting for response headers, check its timeout setting. The OpenCode example uses `headerTimeout: 600000` (10 minutes).
+- [NTNU's request limit](use-cases.md#ntnu-guidelines--limits) applies to all clients using the same API key.
