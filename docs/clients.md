@@ -1,11 +1,6 @@
 # Client Setup Guide
 
-Official client docs are linked below; this page only covers **NTNU IDUN-specific** details and gotchas.
-
-## Note on Browser Chats & Cloud-Routed Editors
-- **Standard web chats** (ChatGPT.com, Claude.ai) and **cloud-routed editors (e.g. Cursor)** cannot reach `127.0.0.1` on your machine.
-- **Claude Code** (`ANTHROPIC_BASE_URL=http://127.0.0.1:18443`, IDUN's LiteLLM gateway supports `/v1/messages`) and **Codex CLI / Codex App** (`~/.codex/config.toml`, IDUN supports `/v1/responses`) **both work directly** through this proxy.
-- For a quick browser chat without any local setup, NTNU also hosts [chat.hpc.ntnu.no](https://chat.hpc.ntnu.no).
+The proxy listens on your computer. A client that sends requests from a remote server cannot reach your local `127.0.0.1` address. For browser chat, use [NTNU’s web chat](https://chat.hpc.ntnu.no).
 
 ## Connecting local clients
 
@@ -16,12 +11,31 @@ Official client docs are linked below; this page only covers **NTNU IDUN-specifi
   - In **Settings → Providers → OpenCode**, set **Binary path** to a valid OpenCode 2.x CLI (`>= 2.0.18`), such as `/Applications/OpenCode.app/Contents/Resources/opencode-cli` on macOS or global `@opencode/cli` on Windows — **not** an older 1.x `opencode` binary on `PATH` (which gives "Limited support") or the Electron UI binary. Leave Server URL & password blank.
 - **Cline / Kilo Code / VS Code Copilot Chat** ([Cline docs](https://docs.cline.bot/)):
   - Select **OpenAI Compatible**, set Base URL to `http://127.0.0.1:18443/v1`, paste your `IDUN_API_KEY`, and pick a model ID from `node idun-proxy.mjs models`.
-- **Codex CLI / App** ([docs](https://github.com/openai/codex)):
-  - Add a custom provider in `~/.codex/config.toml` pointing `base_url = "http://127.0.0.1:18443/v1"` with `env_key = "IDUN_API_KEY"`.
+- **Codex CLI** — [Configure IDUN as a custom provider](#codex-cli).
+- **Claude Code** ([NTNU’s configuration example](https://www.hpc.ntnu.no/idun/documentation/ai-coding-assistant-and-large-language-models-llms-on-idun/)):
+  - Follow NTNU’s Claude Code example with `ANTHROPIC_BASE_URL` set to `http://127.0.0.1:18443`. Claude Code adds `/v1/messages` itself. Use your IDUN key for `ANTHROPIC_AUTH_TOKEN` and a current IDUN model ID for `ANTHROPIC_MODEL`.
 - **Aider** ([docs](https://aider.chat/docs/llms/openai-compat.html)):
   - Set `OPENAI_API_BASE=http://127.0.0.1:18443/v1`, `OPENAI_API_KEY=$IDUN_API_KEY`, and run `aider --model openai/<model-id>`.
 - **Python / OpenAI SDK:**
   - Set `OPENAI_BASE_URL=http://127.0.0.1:18443/v1` and `OPENAI_API_KEY=$IDUN_API_KEY`.
+
+## Codex CLI
+
+Add this [custom provider](https://developers.openai.com/codex/config-advanced/) to `~/.codex/config.toml`, keeping your existing settings. If you already have a `[model_providers.idun]` section, update it in place.
+
+```toml
+[model_providers.idun]
+name = "IDUN"
+base_url = "http://127.0.0.1:18443/v1"
+env_key = "IDUN_API_KEY"
+wire_api = "responses"
+```
+
+In the terminal where you set `IDUN_API_KEY`, replace `<model-id>` with a full ID from `node idun-proxy.mjs models`. This selects IDUN for one session without changing the default provider.
+
+```sh
+codex -c 'model_provider="idun"' -m "<model-id>"
+```
 
 ## OpenCode model setup
 
