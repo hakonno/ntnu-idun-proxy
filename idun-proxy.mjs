@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Smart local proxy & on-demand SSH tunnel for the NTNU IDUN LLM API (https://llm.hpc.ntnu.no).
 //
-// Usage: node idun-proxy.mjs on | off [--force] | restart | status | models | usage | stats | proxy | help | --version
+// Usage: node idun-proxy.mjs on | off [--force] | restart | status | models [--opencode] | usage | stats | proxy | help | --version
 //
 // Environment variables (optional):
 //   IDUN_SSH_HOST   SSH host alias in ~/.ssh/config (default: "ntnu")
@@ -1052,7 +1052,12 @@ function openUrl(url) {
   console.log(`Opening ${url}`);
 }
 
-async function listModels() {
+async function listModels(format) {
+  if (format && format !== "--opencode") {
+    console.error(USAGE);
+    process.exitCode = 1;
+    return;
+  }
   const key = apiKey();
   if (!key) {
     console.error("IDUN_API_KEY is not set in this shell (or set IDUN_API_KEY_FILE to a key file).");
@@ -1071,11 +1076,21 @@ async function listModels() {
     process.exit(1);
   }
   const ids = [...res.ids].sort();
+  if (format === "--opencode") {
+    try {
+      const { openCodeModels } = await import("./examples/opencode-models.mjs");
+      console.log(JSON.stringify(openCodeModels(ids), null, 2));
+    } catch (error) {
+      console.error(error.message);
+      process.exitCode = 1;
+    }
+    return;
+  }
   console.log(`Available IDUN models (${ids.length}):`);
   for (const id of ids) console.log(`  ${id}`);
 }
 
-const USAGE = "Usage: idun on | off [--force] | restart | status | models | usage | stats | proxy | help | --version";
+const USAGE = "Usage: idun on | off [--force] | restart | status | models [--opencode] | usage | stats | proxy | help | --version";
 
 // `idun status | head -1` closes the pipe early: end quietly instead of crashing with a stack trace
 process.stdout.on("error", (e) => { if (e.code === "EPIPE") process.exit(process.exitCode ?? 0); else throw e; });
@@ -1088,7 +1103,7 @@ else if (cmd === "on") on();
 else if (cmd === "off") off({ force: process.argv.slice(3).some((a) => a === "--force" || a === "-f") });
 else if (cmd === "restart") restart();
 else if (cmd === "status") status();
-else if (cmd === "models") listModels();
+else if (cmd === "models") listModels(process.argv[3]);
 else if (cmd === "usage" || cmd === "dashboard") openUrl("https://ai.hpc.ntnu.no/api-key/dashboard");
 else if (cmd === "stats") openUrl("https://ai.hpc.ntnu.no/stats");
 else if (cmd === "help" || cmd === "--help" || cmd === "-h") console.log(USAGE);

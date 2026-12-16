@@ -83,7 +83,7 @@ Paste this into your local AI coding agent:
 | Tool | How to connect |
 | --- | --- |
 | **VS Code Copilot Chat / Cline / Kilo Code / Roo Code** | Add custom OpenAI-compatible endpoint → Base URL `http://127.0.0.1:18443/v1` |
-| **OpenCode / T3 Code** | Merge [`examples/opencode.json`](examples/opencode.json) into `~/.config/opencode/opencode.json` |
+| **OpenCode / T3 Code** | Use `idun models --opencode` for [setup and model refreshes](docs/clients.md#opencode-model-setup) |
 | **Python / OpenAI SDK** | `OPENAI_BASE_URL=http://127.0.0.1:18443/v1` + `OPENAI_API_KEY=$IDUN_API_KEY` |
 | **Aider** | `OPENAI_API_BASE=http://127.0.0.1:18443/v1` + `OPENAI_API_KEY=$IDUN_API_KEY` + `--model openai/<id>` |
 | **Continue / Zed / Hermes / other local tools** | Add a custom OpenAI-compatible provider with `http://127.0.0.1:18443/v1` |
@@ -95,6 +95,7 @@ Paste this into your local AI coding agent:
 - `node idun-proxy.mjs on` — start the local smart proxy
 - `node idun-proxy.mjs status` — show active route (`direct` vs `ssh-tunnel`), API status, and whether the running proxy code matches the file on disk
 - `node idun-proxy.mjs models` — list all live IDUN models
+- `node idun-proxy.mjs models --opencode` — print live models with known OpenCode profiles as JSON. Reads the bundled example and leaves your config untouched.
 - `node idun-proxy.mjs usage` — open your Feide token-usage dashboard
 - `node idun-proxy.mjs stats` — open live IDUN cluster load stats
 - `node idun-proxy.mjs off` — stop a proxy started with `on` (waits until it has exited). An always-on proxy run by a service is left alone, because the service would start it again; stop it through the service, or use `off --force` if you started it by hand
@@ -116,7 +117,7 @@ The proxy removes an empty `"tools": []` from `/v1/chat/completions` requests, b
 
 ## Updating
 
-**DeepSeek Flash (December 2026):** Pulling this repo does not update your client settings. If you use `deepseek-ai/DeepSeek-V4.1-Flash-1017`, change the suffix to `-1214` in your client config and any saved model selections. For Instant, change `-1017-instant` to `-1214-instant`. In OpenCode, rename the matching keys under `provider.idun.models` (see [example](examples/opencode.json)), then reopen the client. Check available IDs with `idun models`.
+**DeepSeek Flash (December 2026):** Pulling this repo does not update your client settings. If you use `deepseek-ai/DeepSeek-V4.1-Flash-1017`, change the suffix to `-1214` in your client config and any saved model selections. For Instant, change `-1017-instant` to `-1214-instant`. In OpenCode, rename the matching keys under `provider.idun.models` (see [example](examples/opencode.json)), then reopen the client. For future changes, [refresh from the live list](docs/clients.md#opencode-model-setup).
 
 Updating means updating this tool (`ntnu-idun-proxy`) from GitHub. It does not change anything at NTNU, IDUN or its models, and the tool never updates itself.
 

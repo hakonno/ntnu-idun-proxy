@@ -1046,3 +1046,16 @@ test("status keeps its promised output when IDUN sends an unusual error body", p
     cleanup(f, child);
   }
 });
+
+test("OpenCode export follows live revisions without guessing dates or capabilities", async () => {
+  const { openCodeModels } = await import("./examples/opencode-models.mjs");
+  const family = "deepseek-ai/DeepSeek-V4.1-Flash-";
+  const ids = ["1231", "0101", "0101-instant"].map(date => family + date);
+  const models = openCodeModels([...ids, ...ids, family + "0101-other", "unknown/embedding"]);
+  assert.deepEqual(Object.keys(models), ids);
+  assert.equal(models[ids[0]].reasoning, true);
+  assert.match(models[ids[1]].name, /0101$/);
+  assert.ok(!models[ids[2]].reasoning);
+  assert.deepEqual(Object.keys(openCodeModels([ids[1]])), [ids[1]]);
+  assert.throws(() => openCodeModels(["unknown"]), /No live IDs/);
+});
