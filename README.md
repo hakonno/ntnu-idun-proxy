@@ -13,11 +13,11 @@ Use NTNU’s AI models in an app on your computer, on or off campus. This small 
 
 ## Set up with your AI agent
 
-Paste this into a local assistant that already works and can run commands on your computer:
+Paste this into an AI agent with local terminal access:
 
-> Help me set up https://github.com/hakonno/ntnu-idun-proxy. Read its AGENTS.md first. I’m new to this. Check what I already have, help me choose an app if needed, and explain each step in plain language. Ask before installing anything or changing my settings. Show me how to check that IDUN works in my app.
+> Set up https://github.com/hakonno/ntnu-idun-proxy on my computer. Read the repo’s AGENTS.md first, ask before installing anything or changing settings, and verify the setup.
 
-If you only have a browser chat, you can ask it to walk you through the [manual setup](#quick-manual-setup) one step at a time. Tell it which operating system you use. You’ll run the commands yourself.
+Using a browser chat? Share your operating system and the [manual setup guide](#quick-manual-setup) with your assistant. Run the commands locally.
 
 **Keep your NTNU password and API key out of chat.** An API key is a private code that lets an app use IDUN on your behalf.
 

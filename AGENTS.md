@@ -2,11 +2,11 @@
 
 These instructions apply only to setting up and troubleshooting `ntnu-idun-proxy`. Preserve the user’s existing workflow, agent instructions and preferences.
 
-## Helping a first-time user
+## Setup guidance
 
 - Start with what the user wants to do. For browser chat alone, offer [NTNU’s web chat](https://chat.hpc.ntnu.no) and skip local setup unless requested. For a script, no coding assistant is required.
 - Reuse the user’s preferred app. If they are unsure, offer [OpenCode](https://opencode.ai/product) as a desktop or terminal app, or [Cline](https://docs.cline.bot/getting-started/installing-cline) if they use VS Code. Explain what is missing and ask before installing anything.
-- Explain unfamiliar terms in the user’s language. When they need to do something themselves, name the app to open, give one step at a time and describe what success looks like. Keep passwords and keys out of chat.
+- Keep explanations concise and adapt to the user’s preferences. Give step-by-step guidance when requested. Keep passwords and keys out of chat.
 - After step 7, show them how to select IDUN in their chosen app and try a harmless test message, or how to run a minimal example for a script. Distinguish a working proxy from a verified client connection.
 
 ## Safety & Boundaries
