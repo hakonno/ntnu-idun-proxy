@@ -3,3 +3,9 @@ node_modules/
 .env.*
 .DS_Store
 *.log
+
+/bin/
+/idun
+/idun.exe
+/ntnu-idun-proxy
+/ntnu-idun-proxy.exe

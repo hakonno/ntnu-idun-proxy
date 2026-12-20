@@ -1,6 +1,8 @@
 # Beyond Coding Agents: Python, RAG, OCR & Prototypes
 
-`ntnu-idun-proxy` forwards all `/v1/*` paths to `https://llm.hpc.ntnu.no`, so any OpenAI-compatible SDK or script works through `http://127.0.0.1:18443/v1`.
+Use `idun` for the installed command, `node idun-proxy.mjs` for the script, or [the native executable](migration.md) from your checkout.
+
+Unofficial IDUN Proxy forwards `/v1/*` paths to `https://llm.hpc.ntnu.no`. Point your OpenAI-compatible SDK or script at `http://127.0.0.1:18443/v1`. You can run `idun on` before a script and `idun off` afterwards. No editor, coding agent or login service is required.
 
 ## NTNU Guidelines & Limits
 - **Stability:** NTNU notes that DEMO models can be updated or removed without notice.
@@ -18,7 +20,7 @@ from openai import OpenAI
 
 client = OpenAI(base_url="http://127.0.0.1:18443/v1", api_key=os.environ["IDUN_API_KEY"])
 res = client.chat.completions.create(
-    model="Inferact/GLM-5.3-NVFP4",  # run `node idun-proxy.mjs models` for live IDs
+    model="Inferact/GLM-5.3-NVFP4",  # run `idun models` for live IDs
     messages=[{"role": "user", "content": "Explain PCA in 3 bullets."}],
 )
 print(res.choices[0].message.content)
