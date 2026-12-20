@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Unofficial IDUN Proxy</title>
+  <defs>
+    <linearGradient id="tile" x2="0.3" y2="1">
+      <stop stop-color="#176673"/>
+      <stop offset="1" stop-color="#092739"/>
+    </linearGradient>
+    <linearGradient id="arch" x2="0.2" y2="1">
+      <stop stop-color="#f5fff9"/>
+      <stop offset="1" stop-color="#b7e1e2"/>
+    </linearGradient>
+  </defs>
+  <rect x="86" y="86" width="852" height="852" rx="198" fill="url(#tile)"/>
+  <path d="M272 723V483a240 240 0 0 1 480 0v240"
+        fill="none" stroke="url(#arch)" stroke-width="86" stroke-linecap="round"/>
+  <path d="M198 616h393m-95-95 95 95-95 95"
+        fill="none" stroke="#0c3a4b" stroke-width="148" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M198 616h393m-95-95 95 95-95 95"
+        fill="none" stroke="#5ef1bc" stroke-width="80" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

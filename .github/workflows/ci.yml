@@ -20,18 +20,80 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
         node: [22]
         include:
-          # The oldest and newest Node versions the README promises, on one OS
+          # Check older Node installs and a newer LTS on Ubuntu too.
           - os: ubuntu-latest
             node: 18
           - os: ubuntu-latest
             node: 24
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: ${{ matrix.node }}
+      - name: Make Git for Windows OpenSSL available to the test harness
+        if: runner.os == 'Windows'
+        run: Add-Content -Path $env:GITHUB_PATH -Value "$env:ProgramFiles\Git\usr\bin"
       - name: Syntax check
         run: node --check idun-proxy.mjs && node --check test.mjs
       - name: E2E tests (isolated environment)
         run: node --test test.mjs
+
+  go:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+      - name: Make Git for Windows OpenSSL available to the test harness
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Add-Content -Path $env:GITHUB_PATH -Value "$env:ProgramFiles\Git\usr\bin"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Check and test the native proxy
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test ./...
+          go test -tags iduntest ./...
+          go build -trimpath -o bin/idun.exe .
+          node packaging/check-binary.mjs ./bin/idun.exe
+      - name: Build CLI packages and check the macOS shortcut
+        if: runner.os == 'macOS'
+        run: |
+          ./packaging/build.sh
+          node packaging/check-binary.mjs bin/cli-*/macos/idun
+      - name: Check for races and cross-build release targets
+        if: runner.os == 'Linux'
+        run: |
+          go test -race ./...
+          for os in darwin linux windows; do
+            for arch in amd64 arm64; do
+              CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -o "bin/idun-$os-$arch" .
+            done
+          done
+      - name: Exercise the native CLI and upgrades with local fixtures
+        env:
+          IDUN_TEST_EXE: ./bin/idun-test.exe
+          IDUN_TEST_NEXT: ./bin/idun-next.exe
+        run: |
+          go build -tags iduntest -o bin/idun-test.exe .
+          go build -tags iduntest -ldflags="-X main.version=0.6.1-next" -o bin/idun-next.exe .
+          node --test test.mjs

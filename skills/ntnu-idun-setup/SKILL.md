@@ -1,15 +1,13 @@
 ---
 name: ntnu-idun-setup
-description: Set up the NTNU IDUN LLM API smart proxy (direct on eduroam/NTNU network, on-demand SSH tunnel off-campus) for OpenCode, Cline, Kilo Code, and any local OpenAI-compatible tool on macOS, Linux, and Windows.
+description: Set up Unofficial IDUN Proxy, a community tool for the NTNU IDUN LLM API, for OpenCode, Cline, Kilo Code, and other local OpenAI-compatible tools on macOS, Linux, and Windows.
 ---
 
-# Skill: NTNU IDUN Smart Proxy Setup
+# Skill: Unofficial IDUN Proxy Setup
 
 Use this skill when the user asks to set up, configure, or troubleshoot `ntnu-idun-proxy` or access to `https://llm.hpc.ntnu.no/v1`.
 
-1. Clone `https://github.com/hakonno/ntnu-idun-proxy` if it is not already present locally.
-2. Read the repo's `AGENTS.md` and follow it exactly. It is the single source of truth for the setup workflow and its safety rules. In short:
-   - take a read-only inventory of the tools and versions already installed, and show it before changing anything
-   - ask before editing SSH, shell, client or startup configs
-   - never upgrade or migrate existing tools without explaining the consequences
-   - never ask for the API key in chat
+1. Read the [setup instructions](../../AGENTS.md) for this release before making changes. For a new installation, check the [latest stable release](https://github.com/hakonno/ntnu-idun-proxy/releases/latest). A clone is optional.
+2. Identify the use case, existing command, service and client. Present the read-only inventory. Keep working installations in place unless the user explicitly wants to switch.
+3. Follow the setup instructions for the chosen version. Go is recommended for new installations. Ask before downloading software, changing settings or restarting anything. Let the user enter secrets locally.
+4. Check the proxy and help the user verify their own client separately.
